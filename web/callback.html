@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>授权回调 - 飞牛 Markdown 编辑器</title>
+    <style>
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 100vh;
+        margin: 0;
+        background: #f6f7f9;
+        color: #1f2937;
+      }
+      .card {
+        max-width: 380px;
+        padding: 24px 28px;
+        border-radius: 14px;
+        background: #ffffff;
+        box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
+        text-align: center;
+      }
+      p {
+        margin: 0;
+        line-height: 1.6;
+        font-size: 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <p id="status">正在完成目录授权，请稍候…</p>
+    </div>
+    <script type="module" src="/src/callback.ts"></script>
+  </body>
+</html>

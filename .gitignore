@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+.env
+.env.*
+config.env
+*.fpk
+developer.key
+developer.crt
+*.pem
+.DS_Store
+fpk/app/www/
+fpk/app/server/
+.local-dev-data/

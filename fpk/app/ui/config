@@ -1,0 +1,33 @@
+{
+  ".url": {
+    "fnos-md-editor.main": {
+      "title": "Markdown 编辑器",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/fnos-md-editor",
+      "gatewaySocket": "app.sock",
+      "url": "/app/fnos-md-editor",
+      "allUsers": true,
+      "fileTypes": [
+        "md",
+        "markdown",
+        "mdown",
+        "mkd",
+        "txt"
+      ],
+      "feature": {
+        "app": {
+          "navigationStyle": "default",
+          "navigationBarTextStyle": "auto",
+          "navigationBarBackgroundColor": "auto",
+          "statusBarStyle": "default",
+          "backgroundColor": "auto",
+          "pageOrientation": "auto",
+          "desktopMode": "auto",
+          "hideCopyLink": true
+        }
+      }
+    }
+  }
+}

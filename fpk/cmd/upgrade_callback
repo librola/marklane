@@ -1,0 +1,5 @@
+#!/bin/bash
+set -eu
+# Idempotent upgrade callback: ensure data dirs exist without touching user snapshots or NAS files.
+mkdir -p "${TRIM_PKGETC}" "${TRIM_PKGVAR}/history" "${TRIM_PKGTMP}"
+exit 0

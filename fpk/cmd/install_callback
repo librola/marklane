@@ -1,0 +1,5 @@
+#!/bin/bash
+set -eu
+mkdir -p "${TRIM_PKGETC}" "${TRIM_PKGVAR}/history" "${TRIM_PKGTMP}"
+chmod 0700 "${TRIM_PKGVAR}/history" 2>/dev/null || true
+exit 0
