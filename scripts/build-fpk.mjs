@@ -163,6 +163,17 @@ try {
       `Ready: ${target.outName} (${(fpkStat.size / (1024 * 1024)).toFixed(2)} MB, ${hasCert && !forceNoSign ? 'SIGNED' : 'UNSIGNED debug'})`,
     );
   }
+
+  // Prune older fnos-md-editor-*.fpk archives after all new targets succeed
+  if (fnpackBin) {
+    const expectedNames = new Set(TARGETS.map((t) => t.outName));
+    for (const file of fs.readdirSync(rootDir)) {
+      if (/^fnos-md-editor-.*\.fpk$/.test(file) && !expectedNames.has(file)) {
+        fs.rmSync(path.join(rootDir, file), { force: true });
+        console.log(`Removed old package: ${file}`);
+      }
+    }
+  }
 } finally {
   fs.rmSync(stageBase, { recursive: true, force: true });
 }
