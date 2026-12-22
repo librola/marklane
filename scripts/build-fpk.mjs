@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const fpkDir = path.join(rootDir, 'fpk');
+const forceNoSign = process.argv.includes('--nosign');
 
 function run(cmd, args, opts = {}) {
   const res = spawnSync(cmd, args, { stdio: 'inherit', cwd: rootDir, ...opts });
@@ -13,36 +14,65 @@ function run(cmd, args, opts = {}) {
   }
 }
 
-console.log('1/4 Generating fnOS PNG icons...');
+function findFnpack() {
+  const candidates = [
+    'fnpack',
+    path.join(process.env.HOME || '', '.local', 'bin', 'fnpack'),
+    '/usr/local/bin/fnpack',
+  ];
+  for (const bin of candidates) {
+    const check = spawnSync(bin, ['--help'], { stdio: 'pipe' });
+    if (check.status === 0) return bin;
+  }
+  return null;
+}
+
+console.log('1/5 Generating fnOS PNG icons...');
 run('python3', ['scripts/generate-icons.py']);
 
-console.log('2/4 Running typecheck + frontend + backend builds...');
+console.log('2/5 Running typecheck + frontend + backend builds...');
 run('npm', ['run', 'build']);
 
-console.log('3/4 Ensuring lifecycle scripts are executable...');
-for (const script of ['main', 'install_callback', 'upgrade_callback', 'uninstall_callback']) {
+console.log('3/5 Ensuring lifecycle scripts are executable...');
+const lifecycleScripts = [
+  'main',
+  'install_init',
+  'install_callback',
+  'upgrade_init',
+  'upgrade_callback',
+  'uninstall_init',
+  'uninstall_callback',
+  'config_init',
+  'config_callback',
+];
+for (const script of lifecycleScripts) {
   const target = path.join(fpkDir, 'cmd', script);
   if (fs.existsSync(target)) {
     fs.chmodSync(target, 0o755);
   }
 }
 
-console.log('4/4 Running fnOS package heuristic validator...');
-const skillValidator = path.join(
-  process.env.HOME || '',
-  '.dsh/skills/fnos-developer/scripts/validate_fnos_project.py',
-);
-if (fs.existsSync(skillValidator)) {
-  run('python3', [skillValidator, fpkDir]);
+console.log('4/5 Running fnOS package heuristic validator...');
+run('python3', ['scripts/validate-fnos.py']);
+
+console.log('5/5 Packing .fpk archive...');
+const fnpackBin = findFnpack();
+if (!fnpackBin) {
+  console.log('\nfpk/ directory is built and validated, but fnpack was not found.');
+  console.log('Install fnpack 1.3.4+ from https://developer.fnnas.com/docs/cli/fnpack/');
+  process.exit(0);
 }
 
-const fnpackCheck = spawnSync('fnpack', ['--version'], { stdio: 'pipe' });
-if (fnpackCheck.status === 0) {
-  console.log('fnpack detected. Building debug package with --nosign (use signed build for release)...');
-  run('fnpack', ['build', '--directory', fpkDir, '--nosign']);
+const certCheck = spawnSync(fnpackBin, ['cert', 'status'], { encoding: 'utf8' });
+const hasCert = certCheck.status === 0 && !/not configured/i.test(certCheck.stdout + certCheck.stderr);
+
+if (hasCert && !forceNoSign) {
+  console.log(`Detected local developer certificate via ${fnpackBin}. Building SIGNED release .fpk...`);
+  run(fnpackBin, ['build', '--directory', fpkDir]);
 } else {
-  console.log('\nfpk/ directory is built and validated.');
-  console.log('Install fnpack 1.3.4+ and run:');
-  console.log('  Local debug: fnpack build --directory ./fpk --nosign');
-  console.log('  Signed release: fnpack cert import -key ./developer.key -crt ./developer.crt && fnpack build --directory ./fpk');
+  console.log(
+    `\n[NOTE] Local developer certificate is not configured (or --nosign passed).` +
+      `\nBuilding UNSIGNED debug .fpk via ${fnpackBin} (local testing only; DO NOT submit to store)...`,
+  );
+  run(fnpackBin, ['build', '--directory', fpkDir, '--nosign']);
 }

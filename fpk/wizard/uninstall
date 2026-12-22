@@ -3,10 +3,20 @@
     "stepTitle": "卸载选项",
     "items": [
       {
-        "type": "checkbox",
+        "type": "radio",
         "field": "wizard_remove_history",
-        "label": "同时清除应用内部时光机历史快照（不会删除您在 NAS 目录中的任何 Markdown 文档）",
-        "initValue": false
+        "label": "应用内部时光机快照处理方式（不会影响 NAS 目录中的任何 Markdown 文档）",
+        "initValue": "keep",
+        "options": [
+          {
+            "label": "保留历史快照",
+            "value": "keep"
+          },
+          {
+            "label": "清除应用内部历史快照",
+            "value": "remove"
+          }
+        ]
       }
     ]
   }
