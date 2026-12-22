@@ -22,6 +22,7 @@ import {
 import '@muyajs/core/lib/core.css';
 import { api } from '../api/client';
 import { openSafeExternalUrl } from '../fnos/trimBridge';
+import { resolveWysiwygShortcut } from './editorShortcuts';
 
 export interface WysiwygEditorProps {
   markdown: string;
@@ -523,23 +524,119 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
     };
 
     const handleKeyDownCapture = (event: KeyboardEvent) => {
-      if (editableRef.current) return;
+      // Never interfere with IME composition or native <input>/<textarea> controls (e.g. image URL box)
+      if (event.isComposing || event.keyCode === 229) return;
+      const targetEl = event.target as HTMLElement | null;
+      if (targetEl && (targetEl.tagName === 'INPUT' || targetEl.tagName === 'TEXTAREA')) {
+        return;
+      }
+
       const mod = event.metaKey || event.ctrlKey;
-      const allowedNav =
-        event.key === 'ArrowUp' ||
-        event.key === 'ArrowDown' ||
-        event.key === 'ArrowLeft' ||
-        event.key === 'ArrowRight' ||
-        event.key === 'PageUp' ||
-        event.key === 'PageDown' ||
-        event.key === 'Home' ||
-        event.key === 'End' ||
-        event.key === 'Escape' ||
-        event.key === 'F11' ||
-        (mod && ['c', 'a', 'f', 'p', 'e', 'j'].includes(event.key.toLowerCase()));
-      if (!allowedNav) {
+      const key = event.key.toLowerCase();
+      const action = resolveWysiwygShortcut(event, editableRef.current);
+
+      // Read-only mode: block all mutations while preserving navigation, copy & select-all
+      if (!editableRef.current) {
+        if (action?.type === 'select-all') {
+          event.preventDefault();
+          event.stopPropagation();
+          muya.selectAll();
+          return;
+        }
+        const allowedNav =
+          event.key === 'ArrowUp' ||
+          event.key === 'ArrowDown' ||
+          event.key === 'ArrowLeft' ||
+          event.key === 'ArrowRight' ||
+          event.key === 'PageUp' ||
+          event.key === 'PageDown' ||
+          event.key === 'Home' ||
+          event.key === 'End' ||
+          event.key === 'Escape' ||
+          event.key === 'F11' ||
+          (mod && ['c', 'a', 'f', 'p', 'e', 'j'].includes(key));
+        if (!allowedNav) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        return;
+      }
+
+      if (!action) return;
+
+      if (action.type === 'undo') {
         event.preventDefault();
         event.stopPropagation();
+        muya.undo();
+        return;
+      }
+      if (action.type === 'redo') {
+        event.preventDefault();
+        event.stopPropagation();
+        muya.redo();
+        return;
+      }
+      if (action.type === 'select-all') {
+        event.preventDefault();
+        event.stopPropagation();
+        muya.selectAll();
+        return;
+      }
+
+      const activeBlock = muya.editor?.activeContentBlock as unknown as {
+        blockName?: string;
+        parent?: { blockName?: string; parent?: { blockName?: string } };
+        format?: (type: string) => void;
+      } | null;
+
+      if (action.type === 'inline-format') {
+        if (typeof activeBlock?.format === 'function') {
+          event.preventDefault();
+          event.stopPropagation();
+          activeBlock.format(action.format);
+        }
+        return;
+      }
+
+      if (action.type === 'block-transform') {
+        const frontMenu = (muya as unknown as {
+          _uiPlugins?: {
+            frontMenu?: {
+              _block?: unknown;
+              selectItem?: (e: Event, item: { label: string }) => void;
+            };
+          };
+        })._uiPlugins?.frontMenu;
+        if (!frontMenu || typeof frontMenu.selectItem !== 'function' || !activeBlock) return;
+
+        let targetBlock: { blockName?: string; parent?: unknown } | null =
+          (activeBlock.parent as { blockName?: string; parent?: unknown } | null) ?? null;
+        while (
+          targetBlock &&
+          targetBlock.blockName &&
+          !['paragraph', 'atx-heading', 'order-list', 'bullet-list', 'task-list', 'block-quote'].includes(
+            targetBlock.blockName,
+          ) &&
+          targetBlock.parent &&
+          (targetBlock.parent as { blockName?: string }).blockName !== 'scrollpage'
+        ) {
+          targetBlock = targetBlock.parent as { blockName?: string; parent?: unknown };
+        }
+        if (!targetBlock) return;
+
+        if (
+          action.label !== 'duplicate' &&
+          !['paragraph', 'atx-heading', 'order-list', 'bullet-list', 'task-list'].includes(
+            targetBlock.blockName ?? '',
+          )
+        ) {
+          return;
+        }
+
+        event.preventDefault();
+        event.stopPropagation();
+        frontMenu._block = targetBlock;
+        frontMenu.selectItem(event, { label: action.label });
       }
     };
 

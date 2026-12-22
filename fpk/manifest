@@ -1,5 +1,5 @@
 appname=fnos-md-editor
-version=1.0.5
+version=1.0.6
 display_name=MarkLane - Markdown 编辑器
 desc=零依赖极速 Markdown 与纯文本编辑器（Go 静态单二进制后端 + MarkText @muyajs/core 与 CodeMirror 6 双引擎），支持实时公式与标记展开编辑、真·纯文本 .txt 无损编辑、多编码读写、原子保存防冲突与本地时光机。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=fnos-md-editor.main
 ctl_stop=true
 checkport=false
 micro_app=true
-changelog=v1.0.5：全栈深度安全与稳定性加固：修复未授权目录打开文件后需关闭重开才能打开的体验缺陷（授权完成自动打开目标文档）；彻底加固单文件授权越权、软链防护、同站跨端口 CSRF、长文件名及单文件模式原子保存、编码转换快照/冲突乱码、GBK/UTF-16 全文搜索及含 #/? 文件名图片加载；修复 Muya 只读态可编辑、切换标签泄漏浮层 DOM/ResizeObserver、粘贴图片跨标签误写、浮层遮挡弹窗、深色代码高亮与聚焦模式失效、以及并发保存/多目录搜索/HTML 与 Word 导出边界缺陷。
+changelog=v1.0.6：补齐所见即所得编辑器全套跨平台常用编辑快捷键：修复 @muyajs/core 未绑定 Cmd/Ctrl+Z 撤销与 Cmd/Ctrl+Shift+Z / Ctrl+Y 重做、Cmd/Ctrl+A 全选的问题；修复上游 Shift+大写键失效导致高亮/行内公式/清除格式快捷键无响应的缺陷；新增 Cmd/Ctrl+K 插入链接、Cmd/Ctrl+` 行内代码、Cmd/Ctrl+Shift+X 删除线，并让 Cmd/Ctrl+1~6/0 标题段落转换及引用/列表/代码块/表格快捷键在非空段落与 Windows/Linux/macOS 全平台均生效。
