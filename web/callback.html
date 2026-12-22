@@ -34,6 +34,14 @@
     <div class="card">
       <p id="status">正在完成目录授权，请稍候…</p>
     </div>
+    <script>
+      window.addEventListener('message', function (event) {
+        if (event.origin !== window.location.origin) return;
+        if (event.data && event.data.type === 'fnos-md-editor:auth-ack') {
+          window.close();
+        }
+      });
+    </script>
     <script type="module" src="/src/callback.ts"></script>
   </body>
 </html>

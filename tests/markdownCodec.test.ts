@@ -2,10 +2,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeDocumentStats,
-  editorJsonToMarkdown,
   extractOutline,
   joinFrontMatter,
-  markdownToEditorHtml,
   splitFrontMatter,
 } from '../web/src/editor/markdownCodec';
 import { formatChineseMarkdown } from '../web/src/editor/chineseFormat';
@@ -32,55 +30,8 @@ describe('markdownCodec, chineseFormat, and exportPublish', () => {
 
   it('computes CJK + Latin word count and reading time accurately', () => {
     const stats = computeDocumentStats('# 飞牛NAS\nHello world 测试文档');
-    expect(stats.words).toBe(9); // 飞 牛 N A S(1) + Hello(1) + world(1) + 测 试 文 档(4) => 2 + 1 + 2 + 4 = 9
+    expect(stats.words).toBe(9);
     expect(stats.readingMinutes).toBe(1);
-  });
-
-  it('renders math, mermaid, highlight, and task lists into Tiptap-compatible HTML', () => {
-    const html = markdownToEditorHtml(
-      '公式 $E=mc^2$ 与 \\(a+b\\) 和 ==重点==\n\n$$\nx^2\n$$\n\n```mermaid\nflowchart LR\nA-->B\n```\n\n- [x] 已完成\n- [ ] 待办\n',
-    );
-    expect(html).toContain('data-type="math-inline"');
-    expect(html).toContain('data-type="math-block"');
-    expect(html).toContain('data-type="mermaid-block"');
-    expect(html).toContain('<mark>重点</mark>');
-    expect(html).toContain('data-type="taskList"');
-    expect(html).toContain('data-checked="true"');
-  });
-
-  it('serializes ProseMirror JSON back to clean GFM Markdown', () => {
-    const md = editorJsonToMarkdown({
-      type: 'doc',
-      content: [
-        { type: 'heading', attrs: { level: 1 }, content: [{ type: 'text', text: '标题' }] },
-        {
-          type: 'paragraph',
-          content: [
-            { type: 'text', text: '加粗', marks: [{ type: 'bold' }] },
-            { type: 'text', text: '与' },
-            { type: 'mathInline', attrs: { latex: 'x+1', delim: 'dollar' } },
-          ],
-        },
-        {
-          type: 'taskList',
-          content: [
-            {
-              type: 'taskItem',
-              attrs: { checked: true },
-              content: [{ type: 'paragraph', content: [{ type: 'text', text: '完成开发' }] }],
-            },
-          ],
-        },
-        {
-          type: 'mermaidBlock',
-          attrs: { code: 'flowchart LR\nA-->B' },
-        },
-      ],
-    });
-    expect(md).toContain('# 标题');
-    expect(md).toContain('**加粗**与$x+1$');
-    expect(md).toContain('- [x] 完成开发');
-    expect(md).toContain('```mermaid\nflowchart LR\nA-->B\n```');
   });
 
   it('formats Chinese spacing and punctuation without corrupting code, URLs, or math', () => {
@@ -101,6 +52,7 @@ const label = "飞牛fnOS不该被改";
     expect(formatted).toContain('飞牛 fnOS 支持 Markdown，非常好用！');
     expect(formatted).toContain('`飞牛fnOS`');
     expect(formatted).toContain('https://developer.fnnas.com/docs');
+    expect(formatted).toContain('$a+b=1$');
     expect(formatted).toContain('const label = "飞牛fnOS不该被改";');
   });
 

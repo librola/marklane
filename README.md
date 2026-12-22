@@ -6,10 +6,9 @@
   - 统一网关 `/app/fnos-md-editor` + Unix Socket（`app.sock`），不依赖 `nodejs_v22` 等第三方运行时；
   - 分别提供 `platform=x86`（`fnos-md-editor-x86.fpk`，约 6.0 MB）与 `platform=arm`（`fnos-md-editor-arm.fpk`，约 5.7 MB）两个安装包；
   - `config/privilege` 严格遵循 `run-as=package` 最小权限，声明最小 `api-scope`（`trim.file.userAccess` / `trim.file.sharedAccess` / `trim.file.userAcl` / `trim.file.path` / `trim.system.getPlatformConfig`）。
-- **双引擎高性能编辑**：
-  - 日常所见即所得采用 **Tiptap / ProseMirror**（桌面键盘与飞牛 App 手机端触屏均稳定流畅），支持 `/` 斜杠菜单、选中文字浮动格式栏、表格行列快捷条、代码块语言选择与两段式 `Ctrl+A` 全选；
-  - 源码与大文件模式（> 2 MiB 自动降级保护）采用按需加载的 **CodeMirror 6**，支持左右分屏对照与段落比例同步滚动；
-  - **按需懒加载**：KaTeX 数学公式（兼容 `$...$` / `$$...$$` / `\(...\)` / `\[...\]`）、Mermaid 图表、代码高亮与 Word (`.docx`) 导出均拆分懒加载，保障 FN Connect 外网首屏秒开。
+- **MarkText 同款双引擎编辑体验**：
+  - 日常所见即所得直接采用 **MarkText 官方内核 `@muyajs/core`**：光标移入公式（`$x$` / `$$...$$`）、标题（`#`）、加粗（`**...**`）、链接、表格、YAML Front Matter 或 Mermaid/Vega/PlantUML 图表时自动展开原始 Markdown 标记直接编辑，光标移出即刻实时渲染，支持 `/` 快捷插入菜单、选中文字浮动格式栏与表格行列拖拽工具条；
+  - 源码与大文件模式（> 2 MiB 自动降级保护）采用按需加载的 **CodeMirror 6**，支持左右分屏对照与同步滚动。
 - **NAS 级数据安全与无损体验**：
   - **原子保存 + 并发冲突拦截**：保存前校验磁盘 SHA-256，相邻临时文件写入 + `fsync` + 二次校验后原子 `rename`；若文件已被 SMB 或其他终端修改，立即弹出对比弹窗阻止静默覆盖；
   - **多编码无损保留**：基于 `golang.org/x/text` 支持 UTF-8 / UTF-8 BOM / UTF-16LE / UTF-16BE / GB18030 / GBK / Big5 / Shift-JIS / Windows-1252 探测与往返无损检查（无法表示的字符拒绝静默丢字），原样保留 LF / CRLF；

@@ -1,46 +1,36 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { EditorContent, useEditor } from '@tiptap/react';
-import StarterKit from '@tiptap/starter-kit';
-import Link from '@tiptap/extension-link';
-import Placeholder from '@tiptap/extension-placeholder';
-import Highlight from '@tiptap/extension-highlight';
-import Table from '@tiptap/extension-table';
-import TableRow from '@tiptap/extension-table-row';
-import TableCell from '@tiptap/extension-table-cell';
-import TableHeader from '@tiptap/extension-table-header';
-import TaskList from '@tiptap/extension-task-list';
-import TaskItem from '@tiptap/extension-task-item';
-import Typography from '@tiptap/extension-typography';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  Bold,
-  Code,
-  Highlighter,
-  Italic,
-  Link2,
-  Quote,
-  Strikethrough,
-  Table as TableIcon,
-} from 'lucide-react';
-import { editorJsonToMarkdown, markdownToEditorHtml } from './markdownCodec';
-import {
-  FnosCodeBlockExtension,
-  MathBlockExtension,
-  MathInlineExtension,
-  createFnosImageExtension,
-  createMermaidExtension,
-} from './wysiwygExtensions';
+  CodeBlockLanguageSelector,
+  EmojiSelector,
+  FootnoteTool,
+  ImageEditTool,
+  ImageResizeBar,
+  ImageToolBar,
+  InlineFormatToolbar,
+  LinkTools,
+  Muya,
+  ParagraphFrontButton,
+  ParagraphFrontMenu,
+  ParagraphQuickInsertMenu,
+  PreviewToolBar,
+  TableColumnToolbar,
+  TableDragBar,
+  TableRowColumMenu,
+  zh,
+} from '@muyajs/core';
+import '@muyajs/core/lib/core.css';
+import { api } from '../api/client';
 import { openSafeExternalUrl } from '../fnos/trimBridge';
 
 export interface WysiwygEditorProps {
-  markdownBody: string;
+  markdown: string;
   docKey: string;
   docPath: string | null;
   editable: boolean;
   isDark: boolean;
-  singleEnterBreak: boolean;
   focusMode: boolean;
   typewriterMode: boolean;
-  onChangeBody: (nextBody: string) => void;
+  onChangeMarkdown: (nextMarkdown: string) => void;
   onScrollRatio?: (ratio: number) => void;
   externalScrollRatio?: number | null;
   scrollToHeadingIndex?: number | null;
@@ -49,125 +39,56 @@ export interface WysiwygEditorProps {
   onCreateQuoteCard?: (selectedText: string) => void;
 }
 
-interface SlashItem {
-  id: string;
-  title: string;
-  hint: string;
-  keywords: string;
-  run: (editor: NonNullable<ReturnType<typeof useEditor>>) => void;
+let muyaPluginsRegistered = false;
+
+function registerMuyaPluginsOnce() {
+  if (muyaPluginsRegistered) return;
+  muyaPluginsRegistered = true;
+
+  Muya.use(EmojiSelector);
+  Muya.use(FootnoteTool);
+  Muya.use(InlineFormatToolbar);
+  Muya.use(ImageToolBar);
+  Muya.use(ImageResizeBar);
+  Muya.use(ImageEditTool);
+  Muya.use(CodeBlockLanguageSelector);
+  Muya.use(LinkTools, {
+    jumpClick: (linkInfo: { href?: string | null } | null) => {
+      const href = linkInfo?.href;
+      if (href && /^https?:\/\//i.test(href)) {
+        void openSafeExternalUrl(href);
+      }
+    },
+  });
+  Muya.use(ParagraphFrontButton);
+  Muya.use(ParagraphFrontMenu);
+  Muya.use(ParagraphQuickInsertMenu);
+  Muya.use(TableColumnToolbar);
+  Muya.use(TableDragBar);
+  Muya.use(TableRowColumMenu);
+  Muya.use(PreviewToolBar);
 }
 
-const SLASH_ITEMS: SlashItem[] = [
-  {
-    id: 'h1',
-    title: '一级标题',
-    hint: '# 标题',
-    keywords: 'h1 heading 标题',
-    run: (ed) => ed.chain().focus().toggleHeading({ level: 1 }).run(),
-  },
-  {
-    id: 'h2',
-    title: '二级标题',
-    hint: '## 标题',
-    keywords: 'h2 heading 标题',
-    run: (ed) => ed.chain().focus().toggleHeading({ level: 2 }).run(),
-  },
-  {
-    id: 'h3',
-    title: '三级标题',
-    hint: '### 标题',
-    keywords: 'h3 heading 标题',
-    run: (ed) => ed.chain().focus().toggleHeading({ level: 3 }).run(),
-  },
-  {
-    id: 'task',
-    title: '任务清单',
-    hint: '- [ ] 待办',
-    keywords: 'todo task 清单 待办',
-    run: (ed) => ed.chain().focus().toggleTaskList().run(),
-  },
-  {
-    id: 'quote',
-    title: '引用块',
-    hint: '> 引用',
-    keywords: 'quote blockquote 引用',
-    run: (ed) => ed.chain().focus().toggleBlockquote().run(),
-  },
-  {
-    id: 'code',
-    title: '代码块',
-    hint: '```code',
-    keywords: 'code 代码块',
-    run: (ed) => ed.chain().focus().toggleCodeBlock().run(),
-  },
-  {
-    id: 'table',
-    title: '表格 (3×3)',
-    hint: '| 列 | 列 |',
-    keywords: 'table 表格',
-    run: (ed) => ed.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(),
-  },
-  {
-    id: 'math',
-    title: 'LaTeX 公式块',
-    hint: '$$...$$',
-    keywords: 'math latex katex 公式',
-    run: (ed) =>
-      ed
-        .chain()
-        .focus()
-        .insertContent({ type: 'mathBlock', attrs: { latex: 'E = mc^2' } })
-        .run(),
-  },
-  {
-    id: 'mermaid-flow',
-    title: 'Mermaid 流程图',
-    hint: 'flowchart LR',
-    keywords: 'mermaid flowchart 流程图 图表',
-    run: (ed) =>
-      ed
-        .chain()
-        .focus()
-        .insertContent({
-          type: 'mermaidBlock',
-          attrs: { code: 'flowchart LR\n  A[开始] --> B{判断}\n  B -->|是| C[完成]\n  B -->|否| D[重试]' },
-        })
-        .run(),
-  },
-  {
-    id: 'mermaid-seq',
-    title: 'Mermaid 时序图',
-    hint: 'sequenceDiagram',
-    keywords: 'mermaid sequence 时序图',
-    run: (ed) =>
-      ed
-        .chain()
-        .focus()
-        .insertContent({
-          type: 'mermaidBlock',
-          attrs: { code: 'sequenceDiagram\n  用户->>飞牛网关: 打开 Markdown\n  飞牛网关->>编辑器: 校验 ACL 并返回内容' },
-        })
-        .run(),
-  },
-  {
-    id: 'hr',
-    title: '分隔线',
-    hint: '---',
-    keywords: 'hr divider 分隔线',
-    run: (ed) => ed.chain().focus().setHorizontalRule().run(),
-  },
-];
+interface ImageAuthBanner {
+  rawSrc: string;
+  parentDir: string;
+  semanticParentDir?: string;
+}
 
+/**
+ * MarkText-aligned WYSIWYG Markdown editor powered by @muyajs/core.
+ * Supports true inline/block syntax expansion ($x$, $$...$$, **bold**, # heading, links,
+ * images, tables, footnotes, YAML front matter, Mermaid/Vega/PlantUML diagrams, `/` quick insert).
+ */
 export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
-  markdownBody,
+  markdown,
   docKey,
   docPath,
   editable,
   isDark,
-  singleEnterBreak,
   focusMode,
   typewriterMode,
-  onChangeBody,
+  onChangeMarkdown,
   onScrollRatio,
   externalScrollRatio,
   scrollToHeadingIndex,
@@ -176,217 +97,228 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
   onCreateQuoteCard,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const lastEmittedMdRef = useRef<string>(markdownBody);
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const muyaRef = useRef<Muya | null>(null);
+  const lastSyncedMdRef = useRef<string>(markdown);
   const syncingExternalScrollRef = useRef(false);
+
   const docPathRef = useRef<string | null>(docPath);
-  const isDarkRef = useRef<boolean>(isDark);
-  const authCbRef = useRef(onRequestAuthorizeParentDir);
-  const uploadCbRef = useRef(onUploadImage);
+  const onChangeRef = useRef(onChangeMarkdown);
+  const onUploadRef = useRef(onUploadImage);
+  const typewriterRef = useRef(typewriterMode);
+  const editableRef = useRef(editable);
 
   docPathRef.current = docPath;
-  isDarkRef.current = isDark;
-  authCbRef.current = onRequestAuthorizeParentDir;
-  uploadCbRef.current = onUploadImage;
+  onChangeRef.current = onChangeMarkdown;
+  onUploadRef.current = onUploadImage;
+  typewriterRef.current = typewriterMode;
+  editableRef.current = editable;
 
-  const [slashOpen, setSlashOpen] = useState(false);
-  const [slashFilter, setSlashFilter] = useState('');
-  const [slashIndex, setSlashIndex] = useState(0);
-  const [slashPos, setSlashPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
-  const [bubblePos, setBubblePos] = useState<{ top: number; left: number; text: string } | null>(
-    null,
-  );
-  const [inTable, setInTable] = useState(false);
+  const [imageAuthBanner, setImageAuthBanner] = useState<ImageAuthBanner | null>(null);
+  const [selectedQuote, setSelectedQuote] = useState<string>('');
 
-  const runtimeCtx = useMemo(
-    () => ({
-      getDocPath: () => docPathRef.current,
-      getIsDark: () => isDarkRef.current,
-      onRequestAuthorizeParentDir: (p: string, s?: string) => authCbRef.current(p, s),
-    }),
-    [],
-  );
+  // Mount / remount Muya when document identity or theme polarity changes (for Mermaid/Vega theme)
+  useEffect(() => {
+    const container = hostRef.current;
+    if (!container) return;
 
-  const extensions = useMemo(
-    () => [
-      StarterKit.configure({
-        codeBlock: false,
-        heading: { levels: [1, 2, 3, 4, 5, 6] },
-      }),
-      FnosCodeBlockExtension,
-      MathBlockExtension,
-      MathInlineExtension,
-      createMermaidExtension(runtimeCtx),
-      createFnosImageExtension(runtimeCtx),
-      Highlight,
-      Typography,
-      Link.configure({
-        openOnClick: false,
-        autolink: true,
-        HTMLAttributes: { rel: 'noopener noreferrer' },
-      }),
-      Placeholder.configure({
-        placeholder: '开始写作… 输入 / 插入标题、表格、公式或 Mermaid 图表',
-      }),
-      Table.configure({ resizable: false }),
-      TableRow,
-      TableHeader,
-      TableCell,
-      TaskList,
-      TaskItem.configure({ nested: true }),
-    ],
-    [runtimeCtx],
-  );
+    registerMuyaPluginsOnce();
+    setImageAuthBanner(null);
 
-  const editor = useEditor({
-    extensions,
-    editable,
-    content: markdownToEditorHtml(markdownBody, singleEnterBreak),
-    editorProps: {
-      attributes: {
-        class: 'fnos-prose-editor',
-        spellcheck: 'false',
-      },
-      handleClick(_view, _pos, event) {
-        const target = event.target as HTMLElement | null;
-        const anchor = target?.closest('a');
-        if (anchor && (event.metaKey || event.ctrlKey || !editable)) {
-          const href = anchor.getAttribute('href');
-          if (href && /^https?:\/\//i.test(href)) {
-            event.preventDefault();
-            void openSafeExternalUrl(href);
-            return true;
-          }
-        }
-        return false;
-      },
-      handleKeyDown(view, event) {
-        // Two-stage Ctrl/Cmd+A inside code blocks (inspired by Blue Editor)
-        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
-          const { $from, from, to } = view.state.selection;
-          for (let d = $from.depth; d > 0; d--) {
-            if ($from.node(d).type.name === 'codeBlock') {
-              const start = $from.start(d);
-              const end = $from.end(d);
-              if (from !== start || to !== end) {
-                event.preventDefault();
-                const tr = view.state.tr.setSelection(
-                  (view.state.selection.constructor as typeof import('@tiptap/pm/state').TextSelection).create(
-                    view.state.doc,
-                    start,
-                    end,
-                  ),
-                );
-                view.dispatch(tr);
-                return true;
+    // Muya calls target.replaceWith(domNode), so mount on a fresh imperative child div.
+    const mountDiv = document.createElement('div');
+    container.replaceChildren(mountDiv);
+
+    const muya = new Muya(mountDiv, {
+      markdown,
+      locale: zh,
+      math: true,
+      footnote: true,
+      superSubScript: true,
+      frontMatter: true,
+      codeBlockLineNumbers: true,
+      autoPairBracket: true,
+      autoPairMarkdownSyntax: true,
+      autoPairQuote: true,
+      focusMode,
+      mermaidTheme: isDark ? 'dark' : 'default',
+      vegaTheme: isDark ? 'dark' : 'latimes',
+      spellcheckEnabled: false,
+      hideQuickInsertHint: !editable,
+      disableHtml: false,
+    });
+
+    muya.init();
+    muyaRef.current = muya;
+    lastSyncedMdRef.current = markdown;
+
+    // Enforce read-only ACL cleanly on Muya's contenteditable root
+    muya.domNode.setAttribute('contenteditable', editableRef.current ? 'true' : 'false');
+
+    // Patch Muya's renderer.loadImageAsync so relative NAS images load via authenticated
+    // /app/fnos-md-editor/api/image proxy without mutating the Markdown source text.
+    const renderer = (muya.editor?.inlineRenderer as unknown as {
+      renderer?: {
+        loadImageAsync?: (
+          imageInfo: { src: string; isUnknownType?: boolean },
+          attrs: Record<string, unknown>,
+          className?: string,
+          imageClass?: string,
+        ) => unknown;
+      };
+    })?.renderer;
+
+    if (renderer && typeof renderer.loadImageAsync === 'function') {
+      const origLoad = renderer.loadImageAsync.bind(renderer);
+      renderer.loadImageAsync = (imageInfo, attrs, className, imageClass) => {
+        const rawSrc = imageInfo?.src ?? '';
+        const currentDocPath = docPathRef.current;
+        if (
+          rawSrc &&
+          currentDocPath &&
+          !/^(?:https?:|data:|blob:|\/app\/fnos-md-editor\/api\/image)/i.test(rawSrc)
+        ) {
+          const proxySrc = api.buildImageProxyUrl(currentDocPath, rawSrc);
+          // Probe asynchronously if proxy returns IMAGE_DIR_NOT_AUTHORIZED for single-file entry
+          void fetch(proxySrc, { method: 'GET' })
+            .then(async (res) => {
+              if (res.status === 403) {
+                const body = (await res.json().catch(() => ({}))) as {
+                  code?: string;
+                  details?: { parentDir?: string; semanticParentDir?: string };
+                };
+                if (body.code === 'IMAGE_DIR_NOT_AUTHORIZED' && body.details?.parentDir) {
+                  setImageAuthBanner({
+                    rawSrc,
+                    parentDir: body.details.parentDir,
+                    semanticParentDir: body.details.semanticParentDir,
+                  });
+                }
               }
+            })
+            .catch(() => undefined);
+
+          return origLoad({ ...imageInfo, src: proxySrc }, attrs, className, imageClass);
+        }
+        return origLoad(imageInfo, attrs, className, imageClass);
+      };
+    }
+
+    const handleJsonChange = () => {
+      if (!editableRef.current) return;
+      const nextMd = muya.getMarkdown();
+      if (nextMd !== lastSyncedMdRef.current) {
+        lastSyncedMdRef.current = nextMd;
+        onChangeRef.current(nextMd);
+      }
+    };
+
+    const handleSelectionChange = () => {
+      // Typewriter scrolling
+      if (typewriterRef.current && scrollRef.current) {
+        const sel = window.getSelection();
+        if (sel && sel.rangeCount > 0) {
+          const rect = sel.getRangeAt(0).getBoundingClientRect();
+          if (rect.height > 0) {
+            const cRect = scrollRef.current.getBoundingClientRect();
+            const delta = rect.top - (cRect.top + cRect.height * 0.42);
+            if (Math.abs(delta) > 28) {
+              scrollRef.current.scrollBy({ top: delta, behavior: 'smooth' });
             }
           }
         }
-        return false;
-      },
-      handlePaste(_view, event) {
-        if (!editable || !uploadCbRef.current) return false;
-        const items = event.clipboardData?.items;
-        if (!items) return false;
-        for (const item of Array.from(items)) {
-          if (item.type.startsWith('image/')) {
-            const file = item.getAsFile();
-            if (!file) continue;
-            event.preventDefault();
-            void uploadCbRef.current(file).then((relPath) => {
-              if (relPath && editor) {
-                editor
-                  .chain()
-                  .focus()
-                  .setImage({ src: relPath, alt: file.name || 'image' })
-                  .run();
-              }
-            });
-            return true;
-          }
-        }
-        return false;
-      },
-    },
-    onUpdate({ editor: ed }) {
-      const nextMd = editorJsonToMarkdown(ed.getJSON());
-      lastEmittedMdRef.current = nextMd;
-      onChangeBody(nextMd);
-
-      // Detect slash command trigger at start of line or after space
-      const { $from } = ed.state.selection;
-      const lineBefore = $from.parent.textContent.slice(0, $from.parentOffset);
-      const slashMatch = /(?:^|\s)\/([a-zA-Z0-9\u4e00-\u9fff-]*)$/.exec(lineBefore);
-      if (slashMatch && ed.isEditable) {
-        const coords = ed.view.coordsAtPos($from.pos);
-        setSlashFilter(slashMatch[1] ?? '');
-        setSlashIndex(0);
-        setSlashPos({ top: coords.bottom + 8, left: Math.min(coords.left, window.innerWidth - 260) });
-        setSlashOpen(true);
-      } else {
-        setSlashOpen(false);
       }
-    },
-    onSelectionUpdate({ editor: ed }) {
-      setInTable(ed.isActive('table'));
 
-      // Typewriter mode: keep active line vertically centered
-      if (typewriterMode && scrollRef.current) {
-        try {
-          const coords = ed.view.coordsAtPos(ed.state.selection.from);
-          const containerRect = scrollRef.current.getBoundingClientRect();
-          const delta = coords.top - (containerRect.top + containerRect.height * 0.42);
-          if (Math.abs(delta) > 24) {
-            scrollRef.current.scrollBy({ top: delta, behavior: 'smooth' });
-          }
-        } catch {
-          // Ignore invalid coordinates during mount
+      // Track selection text for quick quote-card button
+      const text = window.getSelection()?.toString().trim() ?? '';
+      setSelectedQuote(text.length >= 4 && text.length <= 500 ? text : '');
+    };
+
+    // Intercept image clipboard paste and upload to NAS <doc>.assets/
+    const handlePaste = (event: ClipboardEvent) => {
+      if (!editableRef.current || !onUploadRef.current) return;
+      const items = event.clipboardData?.items;
+      if (!items) return;
+      for (const item of Array.from(items)) {
+        if (item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (!file) continue;
+          event.preventDefault();
+          event.stopPropagation();
+          void onUploadRef.current(file).then((relPath) => {
+            if (!relPath) return;
+            const current = muya.getMarkdown();
+            const alt = file.name?.replace(/\.[^.]+$/, '') || 'image';
+            const snippet = `\n\n![${alt}](${relPath})\n`;
+            const next = current.endsWith('\n') ? `${current}${snippet.trimStart()}` : `${current}${snippet}`;
+            lastSyncedMdRef.current = next;
+            muya.setContent(next, true);
+            onChangeRef.current(next);
+          });
+          return;
         }
       }
+    };
 
-      // Floating selection bubble toolbar
-      const { from, to, empty } = ed.state.selection;
-      if (empty || to - from < 1 || ed.isActive('codeBlock')) {
-        setBubblePos(null);
-        return;
+    // Safe Ctrl/Cmd+click or read-only click on external links
+    const handleClick = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      const anchor = target?.closest('a');
+      if (anchor && (event.metaKey || event.ctrlKey || !editableRef.current)) {
+        const href = anchor.getAttribute('href');
+        if (href && /^https?:\/\//i.test(href)) {
+          event.preventDefault();
+          void openSafeExternalUrl(href);
+        }
       }
-      const selectedText = ed.state.doc.textBetween(from, to, ' ').trim();
-      if (!selectedText) {
-        setBubblePos(null);
-        return;
-      }
-      try {
-        const startCoords = ed.view.coordsAtPos(from);
-        const endCoords = ed.view.coordsAtPos(to);
-        const centerX = (startCoords.left + endCoords.left) / 2;
-        setBubblePos({
-          top: Math.max(56, startCoords.top - 48),
-          left: Math.min(Math.max(140, centerX), window.innerWidth - 160),
-          text: selectedText,
-        });
-      } catch {
-        setBubblePos(null);
-      }
-    },
-  });
+    };
 
-  // Sync editable state
+    muya.on('json-change', handleJsonChange);
+    muya.on('selection-change', handleSelectionChange);
+    muya.domNode.addEventListener('paste', handlePaste, true);
+    muya.domNode.addEventListener('click', handleClick);
+
+    return () => {
+      muya.off('json-change', handleJsonChange);
+      muya.off('selection-change', handleSelectionChange);
+      muya.domNode.removeEventListener('paste', handlePaste, true);
+      muya.domNode.removeEventListener('click', handleClick);
+      muya.destroy();
+      muyaRef.current = null;
+      container.replaceChildren();
+    };
+  }, [docKey, isDark]);
+
+  // Update editable state dynamically without destroying Muya
   useEffect(() => {
-    if (editor && editor.isEditable !== editable) {
-      editor.setEditable(editable);
+    const muya = muyaRef.current;
+    if (!muya) return;
+    muya.domNode.setAttribute('contenteditable', editable ? 'true' : 'false');
+    if (editable) {
+      muya.domNode.classList.remove('mu-readonly');
+    } else {
+      muya.domNode.classList.add('mu-readonly');
+      muya.ui?.hideAllFloatTools();
     }
-  }, [editor, editable]);
+  }, [editable]);
 
-  // Sync external markdown updates (file switch, source mode edit, history restore, Chinese format)
+  // Update focusMode dynamically
   useEffect(() => {
-    if (!editor) return;
-    if (markdownBody === lastEmittedMdRef.current) return;
-    lastEmittedMdRef.current = markdownBody;
-    const html = markdownToEditorHtml(markdownBody, singleEnterBreak);
-    editor.commands.setContent(html, false);
-  }, [editor, markdownBody, docKey, singleEnterBreak]);
+    const muya = muyaRef.current;
+    if (!muya) return;
+    muya.options.focusMode = focusMode;
+  }, [focusMode]);
 
-  // Sync external scroll ratio (for split view synchronized scrolling)
+  // Sync external markdown updates (source-mode edit, Chinese format, Time Machine restore)
+  useEffect(() => {
+    const muya = muyaRef.current;
+    if (!muya) return;
+    if (markdown === lastSyncedMdRef.current) return;
+    lastSyncedMdRef.current = markdown;
+    muya.setContent(markdown, false);
+  }, [markdown]);
+
+  // Sync external scroll ratio (split mode)
   useEffect(() => {
     if (externalScrollRatio === null || externalScrollRatio === undefined || !scrollRef.current) {
       return;
@@ -412,190 +344,56 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
     target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, [scrollToHeadingIndex]);
 
-  const filteredSlash = useMemo(() => {
-    const q = slashFilter.trim().toLowerCase();
-    if (!q) return SLASH_ITEMS;
-    return SLASH_ITEMS.filter(
-      (item) =>
-        item.title.toLowerCase().includes(q) ||
-        item.keywords.toLowerCase().includes(q) ||
-        item.hint.toLowerCase().includes(q),
-    );
-  }, [slashFilter]);
-
-  const applySlashItem = (item: SlashItem) => {
-    if (!editor) return;
-    const { from } = editor.state.selection;
-    const deleteLen = slashFilter.length + 1;
-    editor
-      .chain()
-      .focus()
-      .deleteRange({ from: Math.max(1, from - deleteLen), to: from })
-      .run();
-    item.run(editor);
-    setSlashOpen(false);
-  };
-
-  useEffect(() => {
-    if (!slashOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setSlashOpen(false);
-      } else if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setSlashIndex((i) => (i + 1) % Math.max(1, filteredSlash.length));
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setSlashIndex((i) => (i - 1 + Math.max(1, filteredSlash.length)) % Math.max(1, filteredSlash.length));
-      } else if (e.key === 'Enter' && filteredSlash[slashIndex]) {
-        e.preventDefault();
-        applySlashItem(filteredSlash[slashIndex]!);
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [slashOpen, filteredSlash, slashIndex]);
-
-  const handleSetLink = () => {
-    if (!editor) return;
-    const prev = String(editor.getAttributes('link').href ?? '');
-    const next = window.prompt('输入链接地址（https:// 或相对路径）', prev);
-    if (next === null) return;
-    if (!next.trim()) {
-      editor.chain().focus().unsetLink().run();
-    } else {
-      editor.chain().focus().extendMarkRange('link').setLink({ href: next.trim() }).run();
-    }
-  };
-
   return (
     <div
       ref={scrollRef}
-      className={`fnos-wysiwyg-scroll ${focusMode ? 'focus-mode' : ''}`}
+      className={`fnos-wysiwyg-scroll ${focusMode ? 'focus-mode' : ''} ${editable ? '' : 'is-readonly'}`}
       onScroll={() => {
         if (syncingExternalScrollRef.current || !scrollRef.current || !onScrollRatio) return;
         const max = scrollRef.current.scrollHeight - scrollRef.current.clientHeight;
         if (max > 0) onScrollRatio(scrollRef.current.scrollTop / max);
       }}
     >
-      {editable && inTable && editor && (
-        <div className="fnos-table-bar">
-          <TableIcon size={14} />
-          <button type="button" onClick={() => editor.chain().focus().addRowAfter().run()}>
-            +行
-          </button>
-          <button type="button" onClick={() => editor.chain().focus().deleteRow().run()}>
-            -行
-          </button>
-          <button type="button" onClick={() => editor.chain().focus().addColumnAfter().run()}>
-            +列
-          </button>
-          <button type="button" onClick={() => editor.chain().focus().deleteColumn().run()}>
-            -列
-          </button>
-          <button type="button" onClick={() => editor.chain().focus().deleteTable().run()}>
-            删表
+      {imageAuthBanner && (
+        <div className="fnos-image-auth-banner">
+          <span>
+            文档中的本地图片 <code>{imageAuthBanner.rawSrc}</code> 需要授权目录「
+            {imageAuthBanner.semanticParentDir || '所在文件夹'}」后显示
+          </span>
+          <button
+            type="button"
+            className="fnos-mini-btn primary"
+            onClick={() =>
+              onRequestAuthorizeParentDir(
+                imageAuthBanner.parentDir,
+                imageAuthBanner.semanticParentDir,
+              )
+            }
+          >
+            一键授权所在目录
           </button>
         </div>
       )}
 
-      <div className="fnos-paper">
-        <EditorContent editor={editor} />
+      {selectedQuote && onCreateQuoteCard && (
+        <div className="fnos-quote-pill">
+          <button
+            type="button"
+            className="fnos-mini-btn primary"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              onCreateQuoteCard(selectedQuote);
+              setSelectedQuote('');
+            }}
+          >
+            将选中内容生成金句卡
+          </button>
+        </div>
+      )}
+
+      <div className="fnos-paper muya-paper">
+        <div ref={hostRef} className="fnos-muya-host" />
       </div>
-
-      {bubblePos && editor && (
-        <div
-          className="fnos-bubble-toolbar"
-          style={{ top: bubblePos.top, left: bubblePos.left }}
-          onMouseDown={(e) => e.preventDefault()}
-        >
-          {editable && (
-            <>
-              <button
-                type="button"
-                className={editor.isActive('bold') ? 'active' : ''}
-                onClick={() => editor.chain().focus().toggleBold().run()}
-                title="加粗"
-              >
-                <Bold size={14} />
-              </button>
-              <button
-                type="button"
-                className={editor.isActive('italic') ? 'active' : ''}
-                onClick={() => editor.chain().focus().toggleItalic().run()}
-                title="斜体"
-              >
-                <Italic size={14} />
-              </button>
-              <button
-                type="button"
-                className={editor.isActive('strike') ? 'active' : ''}
-                onClick={() => editor.chain().focus().toggleStrike().run()}
-                title="删除线"
-              >
-                <Strikethrough size={14} />
-              </button>
-              <button
-                type="button"
-                className={editor.isActive('highlight') ? 'active' : ''}
-                onClick={() => editor.chain().focus().toggleHighlight().run()}
-                title="高亮"
-              >
-                <Highlighter size={14} />
-              </button>
-              <button
-                type="button"
-                className={editor.isActive('code') ? 'active' : ''}
-                onClick={() => editor.chain().focus().toggleCode().run()}
-                title="行内代码"
-              >
-                <Code size={14} />
-              </button>
-              <button
-                type="button"
-                className={editor.isActive('link') ? 'active' : ''}
-                onClick={handleSetLink}
-                title="链接"
-              >
-                <Link2 size={14} />
-              </button>
-            </>
-          )}
-          {onCreateQuoteCard && (
-            <button
-              type="button"
-              onClick={() => {
-                onCreateQuoteCard(bubblePos.text);
-                setBubblePos(null);
-              }}
-              title="生成金句卡片"
-            >
-              <Quote size={14} />
-              <span>金句卡</span>
-            </button>
-          )}
-        </div>
-      )}
-
-      {slashOpen && filteredSlash.length > 0 && (
-        <div
-          className="fnos-slash-menu"
-          style={{ top: slashPos.top, left: slashPos.left }}
-          onMouseDown={(e) => e.preventDefault()}
-        >
-          {filteredSlash.map((item, idx) => (
-            <button
-              type="button"
-              key={item.id}
-              className={`fnos-slash-item ${idx === slashIndex ? 'active' : ''}`}
-              onClick={() => applySlashItem(item)}
-            >
-              <span className="fnos-slash-title">{item.title}</span>
-              <span className="fnos-slash-hint">{item.hint}</span>
-            </button>
-          ))}
-        </div>
-      )}
     </div>
   );
 };

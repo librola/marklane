@@ -22,6 +22,32 @@
   --code-bg: #f6f8fa;
   --shadow-paper: 0 8px 28px rgba(15, 23, 42, 0.05);
   --paper-max: 840px;
+
+  /* MarkText (@muyajs/core) theme tokens — Light */
+  --theme-color: #2563eb;
+  --editor-bg-color: #ffffff;
+  --editor-color: #0f172a;
+  --editor-color-80: rgba(15, 23, 42, 0.8);
+  --editor-color-50: rgba(15, 23, 42, 0.5);
+  --editor-color-30: rgba(15, 23, 42, 0.3);
+  --editor-color-10: rgba(15, 23, 42, 0.1);
+  --editor-color-04: rgba(15, 23, 42, 0.05);
+  --code-block-bg-color: #f6f8fa;
+  --float-bg-color: #ffffff;
+  --float-border-color: rgba(15, 23, 42, 0.12);
+  --float-hover-color: rgba(37, 99, 235, 0.08);
+  --float-shadow: 0 10px 30px rgba(15, 23, 42, 0.14);
+  --selection-color: rgba(37, 99, 235, 0.18);
+  --highlight-color: rgba(250, 204, 21, 0.35);
+  --table-border-color: rgba(15, 23, 42, 0.14);
+  --icon-color: #64748b;
+  --input-bg-color: #f8fafc;
+  --button-bg-color: #f1f5f9;
+  --button-bg-color-hover: #e2e8f0;
+  --button-border: rgba(15, 23, 42, 0.12);
+  --button-border-hover: #2563eb;
+  --button-font-color: #0f172a;
+  --delete-color: #dc2626;
 }
 
 /* Sepia (Warm eye-care reading mode) */
@@ -38,6 +64,28 @@
   --accent-soft: rgba(180, 83, 9, 0.12);
   --quote-bg: #f4eee2;
   --code-bg: #f2ece0;
+
+  --theme-color: #b45309;
+  --editor-bg-color: #fbf8f1;
+  --editor-color: #2f261e;
+  --editor-color-80: rgba(47, 38, 30, 0.8);
+  --editor-color-50: rgba(47, 38, 30, 0.5);
+  --editor-color-30: rgba(47, 38, 30, 0.3);
+  --editor-color-10: rgba(47, 38, 30, 0.1);
+  --editor-color-04: rgba(47, 38, 30, 0.05);
+  --code-block-bg-color: #f2ece0;
+  --float-bg-color: #fbf8f1;
+  --float-border-color: rgba(92, 72, 48, 0.16);
+  --float-hover-color: rgba(180, 83, 9, 0.1);
+  --selection-color: rgba(180, 83, 9, 0.18);
+  --table-border-color: rgba(92, 72, 48, 0.16);
+  --icon-color: #78695a;
+  --input-bg-color: #f4eee2;
+  --button-bg-color: #f0e8da;
+  --button-bg-color-hover: #e5dac6;
+  --button-border: rgba(92, 72, 48, 0.15);
+  --button-border-hover: #b45309;
+  --button-font-color: #2f261e;
 }
 
 /* Dark (Follows fnOS dark mode) */
@@ -55,6 +103,30 @@
   --quote-bg: #1f2430;
   --code-bg: #13161d;
   --shadow-paper: 0 12px 36px rgba(0, 0, 0, 0.36);
+
+  --theme-color: #60a5fa;
+  --editor-bg-color: #181b22;
+  --editor-color: #e5e7eb;
+  --editor-color-80: rgba(229, 231, 235, 0.82);
+  --editor-color-50: rgba(229, 231, 235, 0.52);
+  --editor-color-30: rgba(229, 231, 235, 0.3);
+  --editor-color-10: rgba(255, 255, 255, 0.1);
+  --editor-color-04: rgba(255, 255, 255, 0.05);
+  --code-block-bg-color: #13161d;
+  --float-bg-color: #1f2430;
+  --float-border-color: rgba(255, 255, 255, 0.12);
+  --float-hover-color: rgba(96, 165, 250, 0.16);
+  --float-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+  --selection-color: rgba(96, 165, 250, 0.25);
+  --highlight-color: rgba(250, 204, 21, 0.28);
+  --table-border-color: rgba(255, 255, 255, 0.14);
+  --icon-color: #9ca3af;
+  --input-bg-color: #14171d;
+  --button-bg-color: #252b38;
+  --button-bg-color-hover: #2f3747;
+  --button-border: rgba(255, 255, 255, 0.12);
+  --button-border-hover: #60a5fa;
+  --button-font-color: #e5e7eb;
 }
 
 * {
@@ -1625,4 +1697,63 @@ body,
     padding: 0 !important;
     max-width: none !important;
   }
+}
+
+/* ============================================================
+ * MarkText (@muyajs/core) Host & Controls Integration
+ * ============================================================ */
+.muya-paper {
+  padding: 28px 48px 72px;
+}
+
+.fnos-muya-host .mu-container {
+  padding: 8px 0 40px !important;
+  max-width: none !important;
+  color: var(--editor-color);
+  background: transparent;
+  font-family: var(--font-sans);
+  font-size: 15.5px;
+  line-height: 1.75;
+  outline: none;
+}
+
+.fnos-muya-host .mu-container pre,
+.fnos-muya-host .mu-container code {
+  font-family: var(--font-mono);
+}
+
+.fnos-muya-host .mu-container .katex {
+  color: var(--editor-color);
+}
+
+.fnos-muya-host .mu-container img {
+  max-width: 100%;
+  border-radius: 6px;
+}
+
+.fnos-wysiwyg-scroll.is-readonly .mu-paragraph-front-button,
+.fnos-wysiwyg-scroll.is-readonly .mu-quick-insert-hint::before {
+  display: none !important;
+}
+
+.fnos-image-auth-banner {
+  max-width: var(--paper-max);
+  margin: 0 auto 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px dashed var(--accent);
+  background: var(--accent-soft);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.fnos-quote-pill {
+  position: fixed;
+  bottom: 44px;
+  right: 24px;
+  z-index: 65;
 }

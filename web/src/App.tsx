@@ -42,8 +42,6 @@ import {
 import {
   computeDocumentStats,
   extractOutline,
-  joinFrontMatter,
-  splitFrontMatter,
   type OutlineItem,
 } from './editor/markdownCodec';
 import { formatChineseMarkdown } from './editor/chineseFormat';
@@ -98,7 +96,6 @@ export const App: React.FC = () => {
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('files');
   const [focusMode, setFocusMode] = useState(false);
   const [typewriterMode, setTypewriterMode] = useState(false);
-  const [singleEnterBreak, setSingleEnterBreak] = useState(true);
   const [syncScroll, setSyncScroll] = useState(true);
   const [autoSave, setAutoSave] = useState(true);
   const [splitRatio, setSplitRatio] = useState(50);
@@ -113,7 +110,6 @@ export const App: React.FC = () => {
 
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [activePath, setActivePath] = useState<string | null>(null);
-  const [fmExpanded, setFmExpanded] = useState(false);
 
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
   const [searchStats, setSearchStats] = useState<{
@@ -248,7 +244,8 @@ export const App: React.FC = () => {
   useEffect(() => {
     let mounted = true;
     async function boot() {
-      const host = await initializeHostEnvironment({
+      // Run host SDK init concurrently so standalone/dev browsers never block document loading.
+      void initializeHostEnvironment({
         onThemeChange: (nextPolarity) => {
           setThemeId((curr) => {
             const isCurrDark = THEMES.find((t) => t.id === curr)?.dark ?? false;
@@ -257,12 +254,12 @@ export const App: React.FC = () => {
             return curr;
           });
         },
+      }).then((host) => {
+        if (!mounted) return;
+        if (!localStorage.getItem('fnos-md:theme')) {
+          setThemeId(host.theme === 'dark' ? 'dark' : 'light');
+        }
       });
-
-      if (!mounted) return;
-      if (!localStorage.getItem('fnos-md:theme')) {
-        setThemeId(host.theme === 'dark' ? 'dark' : 'light');
-      }
 
       try {
         const me = await api.getMe();
@@ -411,11 +408,7 @@ export const App: React.FC = () => {
     };
   }, [autoSave, activeTab?.content, activeTab?.dirty, activeTab?.doc.path, conflict, saveActiveTab]);
 
-  // Derived Front Matter, Outline, Stats
-  const fmSplit = useMemo(
-    () => (activeTab ? splitFrontMatter(activeTab.content) : { frontMatter: null, body: '' }),
-    [activeTab?.content],
-  );
+  // Derived Outline & Stats
   const outline = useMemo(
     () => (activeTab ? extractOutline(activeTab.content) : []),
     [activeTab?.content],
@@ -955,25 +948,6 @@ export const App: React.FC = () => {
           {/* Editor Surface */}
           {activeTab ? (
             <div className="fnos-editor-stage">
-              {fmSplit.frontMatter !== null && viewMode !== 'source' && (
-                <div className="fnos-frontmatter-bar">
-                  <button type="button" onClick={() => setFmExpanded((v) => !v)}>
-                    YAML Front Matter {fmExpanded ? '收起 ▲' : '展开 ▼'}
-                  </button>
-                  {fmExpanded && (
-                    <textarea
-                      className="fnos-frontmatter-input"
-                      readOnly={!activeTab.doc.permissions.writable}
-                      value={fmSplit.frontMatter}
-                      rows={Math.max(3, fmSplit.frontMatter.split('\n').length)}
-                      onChange={(e) =>
-                        updateActiveContent(joinFrontMatter(e.target.value, fmSplit.body))
-                      }
-                    />
-                  )}
-                </div>
-              )}
-
               {activeTab.doc.hasLossyBytes && (
                 <div className="fnos-warning-banner">
                   检测到该文件按当前编码 ({activeTab.encoding}) 解码时存在无法识别字符，可在右下角切换编码重新读取。
@@ -987,17 +961,14 @@ export const App: React.FC = () => {
                     style={viewMode === 'split' ? { width: `${splitRatio}%` } : undefined}
                   >
                     <WysiwygEditor
-                      markdownBody={fmSplit.body}
+                      markdown={activeTab.content}
                       docKey={`${activeTab.doc.path}:${activeTab.doc.sha256}`}
                       docPath={activeTab.doc.path}
                       editable={activeTab.doc.permissions.writable}
                       isDark={activeTheme.dark}
-                      singleEnterBreak={singleEnterBreak}
                       focusMode={focusMode}
                       typewriterMode={typewriterMode}
-                      onChangeBody={(nextBody) =>
-                        updateActiveContent(joinFrontMatter(fmSplit.frontMatter, nextBody))
-                      }
+                      onChangeMarkdown={updateActiveContent}
                       onScrollRatio={(ratio) => {
                         if (syncScroll && viewMode === 'split') setSourceScrollRatio(ratio);
                       }}
@@ -1087,14 +1058,6 @@ export const App: React.FC = () => {
                     同步滚动
                   </button>
                 )}
-                <button
-                  type="button"
-                  className={`fnos-status-toggle ${singleEnterBreak ? 'active' : ''}`}
-                  onClick={() => setSingleEnterBreak((v) => !v)}
-                  title="单回车直接换行"
-                >
-                  单回车换行
-                </button>
                 <button
                   type="button"
                   className={`fnos-status-toggle ${focusMode ? 'active' : ''}`}

@@ -40,11 +40,15 @@ export async function initializeHostEnvironment(callbacks: {
     window.matchMedia?.('(prefers-color-scheme: dark)').matches;
 
   let config: PlatformConfig | null = null;
-  try {
-    await sdk.ready();
-    config = await sdk.getPlatformConfig();
-  } catch {
-    // Graceful fallback when running in standalone browser or local dev mode.
+  if (!sdk.isStandaloneWeb) {
+    try {
+      config = await Promise.race<PlatformConfig | null>([
+        sdk.ready().then(() => sdk.getPlatformConfig()),
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 600)),
+      ]);
+    } catch {
+      // Graceful fallback when running outside host or on older host versions.
+    }
   }
 
   const theme: 'light' | 'dark' =
@@ -57,23 +61,23 @@ export async function initializeHostEnvironment(callbacks: {
 
   document.documentElement.lang = language;
 
-  // Strictly register $on only inside fnOS Web host (not standalone browser or mobile WebView).
-  if (sdk.isWeb === true && sdk.isStandaloneWeb === false) {
-    try {
-      await sdk.$on('os/theme', (nextTheme: string) => {
+  // Strictly register $on only when host config succeeded inside fnOS Web host.
+  if (config && sdk.isWeb === true && sdk.isStandaloneWeb === false) {
+    void sdk
+      .$on('os/theme', (nextTheme: string) => {
         if (nextTheme === 'dark' || nextTheme === 'light') {
           callbacks.onThemeChange?.(nextTheme);
         }
-      });
-      await sdk.$on('os/language', (nextLang: string) => {
+      })
+      .catch(() => undefined);
+    void sdk
+      .$on('os/language', (nextLang: string) => {
         if (typeof nextLang === 'string' && nextLang) {
           document.documentElement.lang = nextLang;
           callbacks.onLanguageChange?.(nextLang);
         }
-      });
-    } catch {
-      // Ignore host event registration error on unsupported host versions.
-    }
+      })
+      .catch(() => undefined);
   }
 
   return {
