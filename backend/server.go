@@ -655,7 +655,7 @@ func (s *AppServer) routeAPI(
 		writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "snapshot": meta})
 		return nil
 
-	case subPath == "/api/image" && r.Method == http.MethodGet:
+	case subPath == "/api/image" && (r.Method == http.MethodGet || r.Method == http.MethodHead):
 		docPath := r.URL.Query().Get("docPath")
 		src := r.URL.Query().Get("src")
 		img, err := readDocumentImage(s.guard, s.cfg.TrimAPI, user.UID, docPath, src, lang)
@@ -669,7 +669,9 @@ func (s *AppServer) routeAPI(
 			w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 		}
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(img.Data)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(img.Data)
+		}
 		return nil
 
 	case subPath == "/api/image/upload" && r.Method == http.MethodPost:

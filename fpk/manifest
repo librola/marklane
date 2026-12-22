@@ -1,5 +1,5 @@
 appname=fnos-md-editor
-version=1.0.3
+version=1.0.4
 display_name=飞牛 Markdown 编辑器
 desc=零依赖极速 Markdown 与纯文本编辑器（Go 静态单二进制后端 + MarkText @muyajs/core 与 CodeMirror 6 双引擎），支持实时公式与标记展开编辑、真·纯文本 .txt 无损编辑、多编码读写、原子保存防冲突与本地时光机。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=fnos-md-editor.main
 ctl_stop=true
 checkport=false
 micro_app=true
-changelog=v1.0.3：新增真·纯文本 .txt 模式（打开 .txt 自动切换至无 Markdown 解析的 CodeMirror 6 纯文本无损编辑/阅读模式，保留多编码与原子保存）；移除侵入式的中文一键排版功能；补全代码块复制按钮与行内图片图标的 overflow:hidden 修复。
+changelog=v1.0.4：修复打开含图片 Markdown 文档时因 @muyajs/core 中文语言包缺少图片占位词条导致的崩溃（TypeError: Click to add an image）；修复本地相对路径图片被 Muya 补加 file:// 前缀导致二次渲染加载失败的问题；后端图片代理支持 HEAD 请求。

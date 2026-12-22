@@ -16,6 +16,7 @@ import {
   TableColumnToolbar,
   TableDragBar,
   TableRowColumMenu,
+  en,
   zh,
 } from '@muyajs/core';
 import '@muyajs/core/lib/core.css';
@@ -39,6 +40,50 @@ export interface WysiwygEditorProps {
 }
 
 let muyaPluginsRegistered = false;
+
+// @muyajs/core's I18n.t() falls back to `this.resources.en[key]` without guarding
+// `this.resources.en`, AND `zh.resource` omits image keys like "Click to add an image".
+// Merging en + zh + missing Chinese labels avoids crashes on documents containing images.
+const COMPLETE_ZH_LOCALE = {
+  name: 'zh',
+  resource: {
+    ...en.resource,
+    ...zh.resource,
+    'Click to add an image': '点击添加图片',
+    'Load image failed': '图片加载失败',
+  },
+};
+
+function resolveLocalImageProxyUrl(rawSrc: string, currentDocPath: string | null): string | null {
+  if (!rawSrc || !currentDocPath) return null;
+  const stripped = rawSrc.replace(/^file:\/\//i, '');
+  if (!stripped || /^(?:https?:|data:|blob:|\/app\/fnos-md-editor\/api\/image)/i.test(stripped)) {
+    return null;
+  }
+  return api.buildImageProxyUrl(currentDocPath, stripped);
+}
+
+function rewriteVNodeImageSrc(node: unknown, currentDocPath: string | null): void {
+  if (!node || typeof node !== 'object') return;
+  if (Array.isArray(node)) {
+    for (const child of node) rewriteVNodeImageSrc(child, currentDocPath);
+    return;
+  }
+  const vnode = node as {
+    sel?: string;
+    data?: { props?: { src?: string } };
+    children?: unknown[];
+  };
+  if (vnode.sel?.startsWith('img') && vnode.data?.props?.src) {
+    const proxied = resolveLocalImageProxyUrl(vnode.data.props.src, currentDocPath);
+    if (proxied) {
+      vnode.data.props.src = proxied;
+    }
+  }
+  if (Array.isArray(vnode.children)) {
+    for (const child of vnode.children) rewriteVNodeImageSrc(child, currentDocPath);
+  }
+}
 
 function registerMuyaPluginsOnce() {
   if (muyaPluginsRegistered) return;
@@ -128,7 +173,6 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
 
     const muya = new Muya(mountDiv, {
       markdown,
-      locale: zh,
       math: true,
       footnote: true,
       superSubScript: true,
@@ -145,19 +189,23 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
       disableHtml: false,
     });
 
-    muya.init();
-    muyaRef.current = muya;
-    lastSyncedMdRef.current = markdown;
+    // Register zh AFTER constructor so `muya.i18n.resources.en` stays populated as safe fallback
+    muya.locale(COMPLETE_ZH_LOCALE);
+    const origTranslate = muya.i18n.t.bind(muya.i18n);
+    muya.i18n.t = (key: string) => {
+      try {
+        return origTranslate(key) || key;
+      } catch {
+        return key;
+      }
+    };
 
-    muya.domNode.setAttribute('contenteditable', editableRef.current ? 'true' : 'false');
-    if (!editableRef.current) {
-      muya.domNode.classList.add('mu-readonly');
-    }
-
-    // Patch Muya's renderer.loadImageAsync so relative NAS images load via authenticated
-    // /app/fnos-md-editor/api/image proxy without mutating the Markdown source text.
+    // Patch Muya's inlineRenderer BEFORE muya.init() so even the very first render of
+    // relative NAS images loads via /app/fnos-md-editor/api/image instead of file://...
     const renderer = (muya.editor?.inlineRenderer as unknown as {
       renderer?: {
+        image?: (...args: unknown[]) => unknown;
+        referenceImage?: (...args: unknown[]) => unknown;
         loadImageAsync?: (
           imageInfo: { src: string; isUnknownType?: boolean },
           attrs: Record<string, unknown>,
@@ -172,12 +220,8 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
       renderer.loadImageAsync = (imageInfo, attrs, className, imageClass) => {
         const rawSrc = imageInfo?.src ?? '';
         const currentDocPath = docPathRef.current;
-        if (
-          rawSrc &&
-          currentDocPath &&
-          !/^(?:https?:|data:|blob:|\/app\/fnos-md-editor\/api\/image)/i.test(rawSrc)
-        ) {
-          const proxySrc = api.buildImageProxyUrl(currentDocPath, rawSrc);
+        const proxySrc = resolveLocalImageProxyUrl(rawSrc, currentDocPath);
+        if (proxySrc) {
           void fetch(proxySrc, { method: 'GET' })
             .then(async (res) => {
               if (res.status === 403) {
@@ -187,7 +231,7 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
                 };
                 if (body.code === 'IMAGE_DIR_NOT_AUTHORIZED' && body.details?.parentDir) {
                   setImageAuthBanner({
-                    rawSrc,
+                    rawSrc: rawSrc.replace(/^file:\/\//i, ''),
                     parentDir: body.details.parentDir,
                     semanticParentDir: body.details.semanticParentDir,
                   });
@@ -196,10 +240,36 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
             })
             .catch(() => undefined);
 
-          return origLoad({ ...imageInfo, src: proxySrc }, attrs, className, imageClass);
+          return origLoad({ src: proxySrc, isUnknownType: false }, attrs, className, imageClass);
         }
         return origLoad(imageInfo, attrs, className, imageClass);
       };
+
+      if (typeof renderer.image === 'function') {
+        const origImage = renderer.image.bind(renderer);
+        renderer.image = (...args: unknown[]) => {
+          const vnodes = origImage(...args);
+          rewriteVNodeImageSrc(vnodes, docPathRef.current);
+          return vnodes;
+        };
+      }
+      if (typeof renderer.referenceImage === 'function') {
+        const origRefImage = renderer.referenceImage.bind(renderer);
+        renderer.referenceImage = (...args: unknown[]) => {
+          const vnodes = origRefImage(...args);
+          rewriteVNodeImageSrc(vnodes, docPathRef.current);
+          return vnodes;
+        };
+      }
+    }
+
+    muya.init();
+    muyaRef.current = muya;
+    lastSyncedMdRef.current = markdown;
+
+    muya.domNode.setAttribute('contenteditable', editableRef.current ? 'true' : 'false');
+    if (!editableRef.current) {
+      muya.domNode.classList.add('mu-readonly');
     }
 
     const handleJsonChange = () => {
