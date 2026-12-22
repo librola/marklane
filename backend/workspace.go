@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -69,7 +71,12 @@ func listDirectoryEntries(
 	rawDirPath string,
 	language string,
 ) (DirectoryListResult, error) {
-	dirRes, err := guard.AuthorizeExistingPath(uid, rawDirPath, "read", false)
+	dirRes, err := guard.AuthorizePathWithOptions(uid, rawDirPath, AuthorizeOptions{
+		RequiredOp:               "read",
+		AllowSingleFileEntry:     false,
+		AllowExistingSingleGrant: false,
+		Language:                 language,
+	})
 	if err != nil {
 		return DirectoryListResult{}, err
 	}
@@ -83,7 +90,10 @@ func listDirectoryEntries(
 		return DirectoryListResult{}, newAppError(http.StatusInternalServerError, "READ_FAILED", "读取目录失败", nil)
 	}
 
-	_, _, allRoots := guard.GetAuthorizedRoots(uid)
+	_, _, allRoots, rootErr := guard.GetAuthorizedRootsStrict(uid)
+	if rootErr != nil {
+		return DirectoryListResult{}, rootErr
+	}
 
 	type candidate struct {
 		name     string
@@ -99,7 +109,7 @@ func listDirectoryEntries(
 		if strings.HasPrefix(name, ".") && name != ".github" {
 			continue
 		}
-		if strings.Contains(name, ".fnos-md-tmp.") {
+		if strings.Contains(name, ".fnos-md-tmp") {
 			continue
 		}
 		childFull := filepath.Join(dirRes.RealPath, name)
@@ -126,6 +136,10 @@ func listDirectoryEntries(
 			if serr != nil || (!rst.IsDir() && !rst.Mode().IsRegular()) {
 				continue
 			}
+			// Filter non-markdown regular files BEFORE truncation and verify target extension too
+			if !rst.IsDir() && (!isMarkdownFilename(name) || !isMarkdownFilename(filepath.Base(real))) {
+				continue
+			}
 			candidates = append(candidates, candidate{
 				name:     name,
 				realPath: real,
@@ -134,6 +148,10 @@ func listDirectoryEntries(
 				mtimeMs:  rst.ModTime().UnixMilli(),
 			})
 		} else if lst.IsDir() || lst.Mode().IsRegular() {
+			// Filter non-markdown regular files BEFORE sorting & truncating to maxDirItems
+			if !lst.IsDir() && !isMarkdownFilename(name) {
+				continue
+			}
 			candidates = append(candidates, candidate{
 				name:     name,
 				realPath: childFull,
@@ -161,7 +179,10 @@ func listDirectoryEntries(
 		childPaths[i] = c.realPath
 	}
 
-	acls, _ := trimAPI.CheckUserACL(uid, childPaths)
+	acls, aclErr := trimAPI.CheckUserACL(uid, childPaths)
+	if aclErr != nil {
+		return DirectoryListResult{}, aclErr
+	}
 	aclMap := make(map[string]AclPermission, len(acls))
 	for _, a := range acls {
 		aclMap[a.Path] = a
@@ -175,16 +196,12 @@ func listDirectoryEntries(
 		if !acl.Readable {
 			continue
 		}
-		isMd := !c.isDir && isMarkdownFilename(c.name)
-		if !c.isDir && !isMd {
-			continue
-		}
 		entries = append(entries, DirectoryEntry{
 			Name:         c.name,
 			Path:         c.realPath,
 			SemanticPath: semanticMap[c.realPath],
 			IsDirectory:  c.isDir,
-			IsMarkdown:   isMd,
+			IsMarkdown:   !c.isDir,
 			Size:         c.size,
 			MtimeMs:      c.mtimeMs,
 			Writable:     acl.Writable,
@@ -209,6 +226,7 @@ type SearchWorkspaceResult struct {
 }
 
 func searchWorkspaceFiles(
+	ctx context.Context,
 	guard *PathAccessGuard,
 	trimAPI TrimOpenApiClient,
 	uid int64,
@@ -236,17 +254,34 @@ func searchWorkspaceFiles(
 		return SearchWorkspaceResult{}, newAppError(http.StatusBadRequest, "INVALID_REGEX", "正则表达式语法无效", nil)
 	}
 
-	rootRes, err := guard.AuthorizeExistingPath(uid, rawRootPath, "read", false)
+	rootRes, err := guard.AuthorizePathWithOptions(uid, rawRootPath, AuthorizeOptions{
+		RequiredOp:               "read",
+		AllowSingleFileEntry:     false,
+		AllowExistingSingleGrant: false,
+		Language:                 language,
+	})
 	if err != nil {
 		return SearchWorkspaceResult{}, err
 	}
-	_, _, allRoots := guard.GetAuthorizedRoots(uid)
+	rootStat, serr := os.Lstat(rootRes.RealPath)
+	if serr != nil || !rootStat.IsDir() {
+		return SearchWorkspaceResult{}, newAppError(http.StatusBadRequest, "NOT_A_DIRECTORY", "搜索根目录必须是文件夹", nil)
+	}
+
+	_, _, allRoots, rootErr := guard.GetAuthorizedRootsStrict(uid)
+	if rootErr != nil {
+		return SearchWorkspaceResult{}, rootErr
+	}
 
 	res := SearchWorkspaceResult{Hits: []SearchHit{}}
 	visited := make(map[string]struct{})
 
 	var walk func(dir string, depth int)
 	walk = func(dir string, depth int) {
+		if ctx.Err() != nil {
+			res.Truncated = true
+			return
+		}
 		if depth > maxSearchDepth || res.ScannedFiles >= maxSearchFiles || len(res.Hits) >= maxSearchHits {
 			res.Truncated = true
 			return
@@ -263,15 +298,15 @@ func searchWorkspaceFiles(
 		}
 
 		var fileBatch []string
-		var subDirs []string
+		var subDirCandidates []string
 		for _, d := range dirents {
 			name := d.Name()
 			if strings.HasPrefix(name, ".") || name == "node_modules" {
 				continue
 			}
 			full := filepath.Join(dir, name)
-			st, serr := os.Lstat(full)
-			if serr != nil {
+			st, stErr := os.Lstat(full)
+			if stErr != nil {
 				res.SkippedFiles++
 				continue
 			}
@@ -281,7 +316,7 @@ func searchWorkspaceFiles(
 			if st.IsDir() {
 				for _, root := range allRoots {
 					if isPathWithinRoot(full, root) {
-						subDirs = append(subDirs, full)
+						subDirCandidates = append(subDirCandidates, full)
 						break
 					}
 				}
@@ -294,61 +329,79 @@ func searchWorkspaceFiles(
 			}
 		}
 
-		if len(fileBatch) > 0 {
-			acls, _ := trimAPI.CheckUserACL(uid, fileBatch)
-			readable := make(map[string]bool, len(acls))
-			for _, a := range acls {
-				if a.Readable {
-					readable[a.Path] = true
+		if len(fileBatch) > 0 && ctx.Err() == nil {
+			acls, aclErr := trimAPI.CheckUserACL(uid, fileBatch)
+			if aclErr == nil {
+				readable := make(map[string]bool, len(acls))
+				for _, a := range acls {
+					if a.Readable {
+						readable[a.Path] = true
+					}
 				}
-			}
 
-			for _, fp := range fileBatch {
-				if res.ScannedFiles >= maxSearchFiles || len(res.Hits) >= maxSearchHits {
-					res.Truncated = true
-					break
-				}
-				if !readable[fp] {
-					res.SkippedFiles++
-					continue
-				}
-				res.ScannedFiles++
-				raw, ferr := os.ReadFile(fp)
-				if ferr != nil {
-					res.SkippedFiles++
-					continue
-				}
-				lines := strings.Split(normalizeLineEndingsToLF(string(raw)), "\n")
-				for i, lineText := range lines {
-					loc := re.FindStringIndex(lineText)
-					if loc != nil {
-						preview := strings.TrimSpace(lineText)
-						runes := []rune(preview)
-						if len(runes) > 160 {
-							preview = string(runes[:160])
-						}
-						res.Hits = append(res.Hits, SearchHit{
-							Path:    fp,
-							Name:    filepath.Base(fp),
-							Line:    i + 1,
-							Column:  loc[0] + 1,
-							Preview: preview,
-						})
-						if len(res.Hits) >= maxSearchHits {
-							res.Truncated = true
-							break
+				for _, fp := range fileBatch {
+					if ctx.Err() != nil || res.ScannedFiles >= maxSearchFiles || len(res.Hits) >= maxSearchHits {
+						res.Truncated = true
+						break
+					}
+					if !readable[fp] {
+						res.SkippedFiles++
+						continue
+					}
+					res.ScannedFiles++
+					raw, ferr := os.ReadFile(fp)
+					if ferr != nil {
+						res.SkippedFiles++
+						continue
+					}
+					// Decode GBK/GB18030/UTF-16/UTF-8-BOM properly before regex matching
+					decoded := decodeDocumentBuffer(raw, "")
+					lines := strings.Split(decoded.Content, "\n")
+					for i, lineText := range lines {
+						loc := re.FindStringIndex(lineText)
+						if loc != nil {
+							preview := strings.TrimSpace(lineText)
+							runes := []rune(preview)
+							if len(runes) > 160 {
+								preview = string(runes[:160])
+							}
+							res.Hits = append(res.Hits, SearchHit{
+								Path:    fp,
+								Name:    filepath.Base(fp),
+								Line:    i + 1,
+								Column:  utf8.RuneCountInString(lineText[:loc[0]]) + 1,
+								Preview: preview,
+							})
+							if len(res.Hits) >= maxSearchHits {
+								res.Truncated = true
+								break
+							}
 						}
 					}
 				}
 			}
 		}
 
-		for _, sub := range subDirs {
-			if res.ScannedFiles >= maxSearchFiles || len(res.Hits) >= maxSearchHits {
-				res.Truncated = true
-				break
+		// Verify user read ACL on subdirectories BEFORE recursing
+		if len(subDirCandidates) > 0 && ctx.Err() == nil {
+			dirACLs, dErr := trimAPI.CheckUserACL(uid, subDirCandidates)
+			if dErr == nil {
+				readableDir := make(map[string]bool, len(dirACLs))
+				for _, a := range dirACLs {
+					if a.Readable {
+						readableDir[a.Path] = true
+					}
+				}
+				for _, sub := range subDirCandidates {
+					if ctx.Err() != nil || res.ScannedFiles >= maxSearchFiles || len(res.Hits) >= maxSearchHits {
+						res.Truncated = true
+						break
+					}
+					if readableDir[sub] {
+						walk(sub, depth+1)
+					}
+				}
 			}
-			walk(sub, depth+1)
 		}
 	}
 

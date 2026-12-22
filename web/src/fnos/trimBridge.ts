@@ -3,10 +3,20 @@ import { TrimApp, type AppAuthResult, type PlatformConfig } from '@trimjs/web-ap
 export const APP_NAME = 'fnos-md-editor';
 export const GATEWAY_PREFIX = '/app/fnos-md-editor';
 const CALLBACK_PATH = `${GATEWAY_PREFIX}/callback.html`;
-const STATE_STORAGE_KEY = `${APP_NAME}:auth-state`;
+const STATE_STORAGE_KEY = `${APP_NAME}:auth-state-v2`;
 const AUTH_MESSAGE_TYPE = `${APP_NAME}:auth-result`;
+const AUTH_ACK_TYPE = `${APP_NAME}:auth-ack`;
+const STATE_TTL_MS = 10 * 60 * 1000;
 
 const sdk = new TrimApp({ appName: APP_NAME });
+let sdkReadyPromise: Promise<void> | null = null;
+
+function ensureSdkReady(): Promise<void> {
+  if (!sdkReadyPromise) {
+    sdkReadyPromise = sdk.ready().catch(() => undefined);
+  }
+  return sdkReadyPromise;
+}
 
 export interface HostEnvState {
   isWeb: boolean;
@@ -16,19 +26,61 @@ export interface HostEnvState {
   systemVersion?: string;
 }
 
+interface StoredAuthState {
+  state: string;
+  createdAt: number;
+}
+
 function createAuthState(): string {
   const state =
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  sessionStorage.setItem(STATE_STORAGE_KEY, state);
+  const payload: StoredAuthState = { state, createdAt: Date.now() };
+  try {
+    localStorage.setItem(STATE_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    sessionStorage.setItem(STATE_STORAGE_KEY, JSON.stringify(payload));
+  }
   return state;
 }
 
-function consumeAndValidateState(returnedState?: string): boolean {
-  const expected = sessionStorage.getItem(STATE_STORAGE_KEY);
-  sessionStorage.removeItem(STATE_STORAGE_KEY);
-  return Boolean(expected && returnedState && expected === returnedState);
+function readStoredAuthState(): StoredAuthState | null {
+  try {
+    const raw = localStorage.getItem(STATE_STORAGE_KEY) || sessionStorage.getItem(STATE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredAuthState>;
+    if (typeof parsed.state === 'string' && typeof parsed.createdAt === 'number') {
+      if (Date.now() - parsed.createdAt <= STATE_TTL_MS) {
+        return { state: parsed.state, createdAt: parsed.createdAt };
+      }
+    }
+  } catch {
+    // ignore malformed storage
+  }
+  return null;
+}
+
+function clearStoredAuthState(): void {
+  try {
+    localStorage.removeItem(STATE_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+  try {
+    sessionStorage.removeItem(STATE_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function validateAndConsumeAuthState(returnedState?: string): boolean {
+  const stored = readStoredAuthState();
+  if (!stored || !returnedState || stored.state !== returnedState) {
+    return false;
+  }
+  clearStoredAuthState();
+  return true;
 }
 
 export async function initializeHostEnvironment(callbacks: {
@@ -40,15 +92,13 @@ export async function initializeHostEnvironment(callbacks: {
     window.matchMedia?.('(prefers-color-scheme: dark)').matches;
 
   let config: PlatformConfig | null = null;
-  if (!sdk.isStandaloneWeb) {
-    try {
-      config = await Promise.race<PlatformConfig | null>([
-        sdk.ready().then(() => sdk.getPlatformConfig()),
-        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 600)),
-      ]);
-    } catch {
-      // Graceful fallback when running outside host or on older host versions.
+  try {
+    await ensureSdkReady();
+    if (!sdk.isStandaloneWeb) {
+      config = await sdk.getPlatformConfig();
     }
+  } catch {
+    // Graceful fallback outside fnOS host
   }
 
   const theme: 'light' | 'dark' =
@@ -61,7 +111,7 @@ export async function initializeHostEnvironment(callbacks: {
 
   document.documentElement.lang = language;
 
-  // Strictly register $on only when host config succeeded inside fnOS Web host.
+  // Register host theme/language listeners whenever inside fnOS Web host
   if (config && sdk.isWeb === true && sdk.isStandaloneWeb === false) {
     void sdk
       .$on('os/theme', (nextTheme: string) => {
@@ -89,23 +139,63 @@ export async function initializeHostEnvironment(callbacks: {
   };
 }
 
+function isStandaloneWebRuntime(): boolean {
+  if (sdk.isStandaloneWeb) return true;
+  // Fast heuristic before sdk.ready() completes: top-level browser tab (not iframe, not flutter webview)
+  if (typeof window !== 'undefined' && sdk.isWeb) {
+    const inIframe = window.self !== window.top;
+    if (!inIframe) return true;
+  }
+  return false;
+}
+
+async function openStandaloneAuthPopup(
+  action: 'pickUserFile' | 'pickSharedFile' | 'authorizeUserFile',
+  params: Record<string, unknown>,
+): Promise<void> {
+  await ensureSdkReady();
+  const buildUrl = (sdk as unknown as { buildAppAuthUrl?: (a: string, p: Record<string, unknown>) => string }).buildAppAuthUrl;
+  if (typeof buildUrl === 'function') {
+    const url = buildUrl.call(sdk, action, params);
+    const popup = window.open(url, '_blank', 'width=760,height=640');
+    if (!popup) {
+      throw new Error('浏览器拦截了授权弹窗，请允许此站点弹出窗口后重试');
+    }
+    return;
+  }
+  await sdk.openAppAuth(
+    action as never,
+    params as never,
+    { target: '_blank', features: 'width=760,height=640' },
+  );
+}
+
 /**
  * Pick a user folder for personal authorization. Must only be called from a direct user click.
  */
 export async function pickUserFolder(): Promise<{ paths: string[]; openedExternalAuth: boolean }> {
+  if (isStandaloneWebRuntime()) {
+    const state = createAuthState();
+    await openStandaloneAuthPopup('pickUserFile', {
+      appName: APP_NAME,
+      directory: true,
+      sidebarGroup: ['myFiles', 'otherShare', 'favorites', 'team'],
+      redirectUri: CALLBACK_PATH,
+      state,
+    });
+    return { paths: [], openedExternalAuth: true };
+  }
+
+  await ensureSdkReady();
   if (sdk.isStandaloneWeb) {
     const state = createAuthState();
-    await sdk.openAppAuth(
-      'pickUserFile',
-      {
-        appName: APP_NAME,
-        directory: true,
-        sidebarGroup: ['myFiles', 'otherShare', 'favorites', 'team'],
-        redirectUri: CALLBACK_PATH,
-        state,
-      },
-      { target: '_blank', features: 'width=760,height=640' },
-    );
+    await openStandaloneAuthPopup('pickUserFile', {
+      appName: APP_NAME,
+      directory: true,
+      sidebarGroup: ['myFiles', 'otherShare', 'favorites', 'team'],
+      redirectUri: CALLBACK_PATH,
+      state,
+    });
     return { paths: [], openedExternalAuth: true };
   }
 
@@ -128,27 +218,37 @@ export async function pickSingleMarkdownFile(): Promise<{
   paths: string[];
   openedExternalAuth: boolean;
 }> {
+  if (isStandaloneWebRuntime()) {
+    const state = createAuthState();
+    await openStandaloneAuthPopup('pickUserFile', {
+      appName: APP_NAME,
+      directory: false,
+      accept: ['.md', '.markdown', '.mdown', '.mkd', '.mdx', '.txt'],
+      sidebarGroup: ['myFiles', 'otherShare', 'favorites', 'team'],
+      redirectUri: CALLBACK_PATH,
+      state,
+    });
+    return { paths: [], openedExternalAuth: true };
+  }
+
+  await ensureSdkReady();
   if (sdk.isStandaloneWeb) {
     const state = createAuthState();
-    await sdk.openAppAuth(
-      'pickUserFile',
-      {
-        appName: APP_NAME,
-        directory: false,
-        accept: ['.md', '.markdown', '.mdown', '.mkd', '.txt'],
-        sidebarGroup: ['myFiles', 'otherShare', 'favorites', 'team'],
-        redirectUri: CALLBACK_PATH,
-        state,
-      },
-      { target: '_blank', features: 'width=760,height=640' },
-    );
+    await openStandaloneAuthPopup('pickUserFile', {
+      appName: APP_NAME,
+      directory: false,
+      accept: ['.md', '.markdown', '.mdown', '.mkd', '.mdx', '.txt'],
+      sidebarGroup: ['myFiles', 'otherShare', 'favorites', 'team'],
+      redirectUri: CALLBACK_PATH,
+      state,
+    });
     return { paths: [], openedExternalAuth: true };
   }
 
   const res = await sdk.pickUserFile({
     directory: false,
     multiple: false,
-    accept: ['.md', '.markdown', '.mdown', '.mkd', '.txt'],
+    accept: ['.md', '.markdown', '.mdown', '.mkd', '.mdx', '.txt'],
     title: '选择 Markdown 文档',
     okText: '打开',
     sidebarGroup: ['myFiles', 'otherShare', 'favorites', 'team'],
@@ -163,25 +263,34 @@ export async function pickSingleMarkdownFile(): Promise<{
  * Request administrator shared folder authorization (admin only). Must be called from a user click.
  */
 export async function pickSharedFolder(): Promise<{ paths: string[]; openedExternalAuth: boolean }> {
+  const sharedGroups = ['myFiles', 'otherShare', 'team', 'storage'] as const;
+  if (isStandaloneWebRuntime()) {
+    const state = createAuthState();
+    await openStandaloneAuthPopup('pickSharedFile', {
+      appName: APP_NAME,
+      sidebarGroup: [...sharedGroups],
+      redirectUri: CALLBACK_PATH,
+      state,
+    });
+    return { paths: [], openedExternalAuth: true };
+  }
+
+  await ensureSdkReady();
   if (sdk.isStandaloneWeb) {
     const state = createAuthState();
-    await sdk.openAppAuth(
-      'pickSharedFile',
-      {
-        appName: APP_NAME,
-        sidebarGroup: ['myFiles', 'otherShare', 'team'],
-        redirectUri: CALLBACK_PATH,
-        state,
-      },
-      { target: '_blank', features: 'width=760,height=640' },
-    );
+    await openStandaloneAuthPopup('pickSharedFile', {
+      appName: APP_NAME,
+      sidebarGroup: [...sharedGroups],
+      redirectUri: CALLBACK_PATH,
+      state,
+    });
     return { paths: [], openedExternalAuth: true };
   }
 
   const res = await sdk.pickSharedFile({
     title: '选择全员共享笔记目录（管理员）',
     okText: '确认共享授权',
-    sidebarGroup: ['myFiles', 'otherShare', 'team'],
+    sidebarGroup: [...sharedGroups] as never,
   });
   if (!res || res.code !== 0) {
     throw new Error(res?.msg || '共享目录授权未完成');
@@ -190,24 +299,32 @@ export async function pickSharedFolder(): Promise<{ paths: string[]; openedExter
 }
 
 /**
- * Authorize a specific folder (e.g. parent directory of a single-file-opened markdown document
- * so its relative images can load). Must be called from a direct user click.
+ * Authorize a specific folder (e.g. parent directory of a file opened from file manager).
+ * Must be called from a direct user click.
  */
 export async function authorizeSpecificUserFolder(
   folderPath: string,
 ): Promise<{ authorized: boolean; openedExternalAuth: boolean }> {
+  if (isStandaloneWebRuntime()) {
+    const state = createAuthState();
+    await openStandaloneAuthPopup('authorizeUserFile', {
+      appName: APP_NAME,
+      path: folderPath,
+      redirectUri: CALLBACK_PATH,
+      state,
+    });
+    return { authorized: false, openedExternalAuth: true };
+  }
+
+  await ensureSdkReady();
   if (sdk.isStandaloneWeb) {
     const state = createAuthState();
-    await sdk.openAppAuth(
-      'authorizeUserFile',
-      {
-        appName: APP_NAME,
-        path: folderPath,
-        redirectUri: CALLBACK_PATH,
-        state,
-      },
-      { target: '_blank', features: 'width=760,height=640' },
-    );
+    await openStandaloneAuthPopup('authorizeUserFile', {
+      appName: APP_NAME,
+      path: folderPath,
+      redirectUri: CALLBACK_PATH,
+      state,
+    });
     return { authorized: false, openedExternalAuth: true };
   }
 
@@ -220,14 +337,11 @@ export async function authorizeSpecificUserFolder(
 
 /**
  * Same-origin callback handler executed on /app/fnos-md-editor/callback.html.
+ * Delivers result to opener (which strictly validates & consumes state and replies auth-ack).
  */
 export function handleAuthCallback(): { ok: boolean; message: string } {
   const result: AppAuthResult = sdk.parseAppAuthCallback(window.location.href);
   const returnedState = typeof result?.state === 'string' ? result.state : undefined;
-
-  if (!consumeAndValidateState(returnedState)) {
-    return { ok: false, message: '授权回调安全状态（state）校验失败，请返回应用重新操作。' };
-  }
 
   if (window.opener && !window.opener.closed) {
     window.opener.postMessage(
@@ -237,9 +351,24 @@ export function handleAuthCallback(): { ok: boolean; message: string } {
       },
       window.location.origin,
     );
+    // Give opener a brief moment to send auth-ack before fallback close
+    window.setTimeout(() => {
+      window.close();
+    }, 400);
+    return {
+      ok: result.status !== 'error',
+      message:
+        result.status === 'success'
+          ? '授权已完成，正在返回飞牛 Markdown 编辑器…'
+          : '授权未完成，您可以返回应用重试。',
+    };
   }
 
-  window.close();
+  // Standalone redirect without opener: validate state locally
+  if (!validateAndConsumeAuthState(returnedState)) {
+    return { ok: false, message: '授权回调安全状态（state）校验失败，请返回应用重新操作。' };
+  }
+
   return {
     ok: result.status !== 'error',
     message:
@@ -255,7 +384,20 @@ export function listenForAuthCallbackMessage(
   const listener = (event: MessageEvent) => {
     if (event.origin !== window.location.origin) return;
     if (event.data?.type !== AUTH_MESSAGE_TYPE) return;
-    onResult(event.data.result as AppAuthResult);
+    const result = event.data.result as AppAuthResult | undefined;
+    const returnedState = typeof result?.state === 'string' ? result.state : undefined;
+    if (!result || !validateAndConsumeAuthState(returnedState)) {
+      return;
+    }
+    try {
+      (event.source as Window | null)?.postMessage(
+        { type: AUTH_ACK_TYPE },
+        window.location.origin,
+      );
+    } catch {
+      // ignore cross-window ack failure
+    }
+    onResult(result);
   };
   window.addEventListener('message', listener);
   return () => window.removeEventListener('message', listener);
@@ -275,7 +417,7 @@ export async function updateHostExitTips(hasUnsavedChanges: boolean): Promise<vo
     if (hasUnsavedChanges) {
       await sdk.setExitPageTips({
         title: '有未保存的文档更改',
-        content: '当前 Markdown 文档尚有未保存的内容，确定离开吗？',
+        content: '当前文档尚有未保存的内容，确定离开吗？',
       });
     } else {
       await sdk.setExitPageTips();
@@ -295,17 +437,27 @@ export async function openSafeExternalUrl(rawUrl: string): Promise<void> {
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     return;
   }
-  try {
-    await sdk.openURL(parsed.toString(), '_blank');
-  } catch {
-    window.open(parsed.toString(), '_blank', 'noopener,noreferrer');
+  await ensureSdkReady();
+  // On fnOS Mobile App WebView (!sdk.isWeb), use sdk.openURL to launch system browser;
+  // on Web, call window.open directly with noopener,noreferrer to prevent tabnabbing.
+  if (!sdk.isWeb) {
+    try {
+      await sdk.openURL(parsed.toString(), '_blank');
+      return;
+    } catch {
+      // fall through
+    }
   }
+  window.open(parsed.toString(), '_blank', 'noopener,noreferrer');
 }
 
-export async function openHostFileManager(filePath: string): Promise<void> {
+export async function openHostFileManager(filePath: string): Promise<boolean> {
   try {
+    await ensureSdkReady();
+    if (sdk.isStandaloneWeb) return false;
     await sdk.openFileManager(filePath);
+    return true;
   } catch {
-    // Ignore outside host.
+    return false;
   }
 }

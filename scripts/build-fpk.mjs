@@ -44,8 +44,9 @@ console.log('2/5 Running frontend typecheck & Vite build...');
 run('npm', ['run', 'typecheck']);
 run('npm', ['run', 'build:web']);
 
-console.log('3/5 Running Go vet...');
+console.log('3/5 Running Go vet & Go tests...');
 run('go', ['vet', './...'], { cwd: backendDir });
+run('go', ['test', '-race', './...'], { cwd: backendDir });
 
 const lifecycleScripts = [
   'main',
@@ -73,12 +74,42 @@ if (fnpackBin) {
     certCheck.status === 0 && !/not configured/i.test(certCheck.stdout + certCheck.stderr);
 }
 
+function normalizePermissions(dir) {
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      fs.chmodSync(full, 0o755);
+      normalizePermissions(full);
+    } else if (entry.isFile()) {
+      fs.chmodSync(full, 0o644);
+    }
+  }
+}
+
 const stageBase = fs.mkdtempSync(path.join(os.tmpdir(), 'fnos-md-stage-'));
 try {
   for (const target of TARGETS) {
     console.log(`\n4/5 Cross-compiling Go static binary for linux/${target.goarch} (platform=${target.platform})...`);
     const stageDir = path.join(stageBase, target.platform);
-    fs.cpSync(fpkTemplateDir, stageDir, { recursive: true });
+    fs.cpSync(fpkTemplateDir, stageDir, {
+      recursive: true,
+      filter: (src) => {
+        const base = path.basename(src);
+        return (
+          base !== '.local-dev-data' &&
+          base !== '.DS_Store' &&
+          !base.endsWith('.sock')
+        );
+      },
+    });
+    normalizePermissions(stageDir);
+    for (const script of lifecycleScripts) {
+      const targetScript = path.join(stageDir, 'cmd', script);
+      if (fs.existsSync(targetScript)) {
+        fs.chmodSync(targetScript, 0o755);
+      }
+    }
 
     // Remove any leftover files in stageDir/app/server and build the exact arch binary
     const serverDir = path.join(stageDir, 'app', 'server');

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,7 +25,7 @@ type docHistoryIndex struct {
 }
 
 // HistoryStore keeps local Time Machine snapshots under TRIM_PKGVAR/history/u_<uid>,
-// strictly isolated per trusted gateway UID with content-addressed SHA-256 deduplication.
+// strictly isolated per trusted gateway UID with content-addressed SHA-256 deduplication and orphan GC.
 type HistoryStore struct {
 	baseDir string
 	mu      sync.Mutex
@@ -44,16 +45,47 @@ func (h *HistoryStore) objectsDir(uid int64) string {
 	return filepath.Join(h.userRoot(uid), "objects")
 }
 
+func (h *HistoryStore) indexDir(uid int64) string {
+	return filepath.Join(h.userRoot(uid), "index")
+}
+
 func (h *HistoryStore) indexPath(uid int64, realFilePath string) string {
 	docKey := sha256Hex([]byte(realFilePath))
-	return filepath.Join(h.userRoot(uid), "index", docKey+".json")
+	return filepath.Join(h.indexDir(uid), docKey+".json")
 }
 
 func (h *HistoryStore) ensureDirs(uid int64) error {
 	if err := os.MkdirAll(h.objectsDir(uid), 0o700); err != nil {
 		return err
 	}
-	return os.MkdirAll(filepath.Join(h.userRoot(uid), "index"), 0o700)
+	return os.MkdirAll(h.indexDir(uid), 0o700)
+}
+
+func writeFileAtomic(target string, data []byte, perm os.FileMode) error {
+	tmp := target + "." + randomHexID(6) + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
+	if err != nil {
+		return err
+	}
+	if _, werr := f.Write(data); werr != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return werr
+	}
+	if serr := f.Sync(); serr != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return serr
+	}
+	if cerr := f.Close(); cerr != nil {
+		_ = os.Remove(tmp)
+		return cerr
+	}
+	if rerr := os.Rename(tmp, target); rerr != nil {
+		_ = os.Remove(tmp)
+		return rerr
+	}
+	return nil
 }
 
 func summarizeMarkdown(content string) string {
@@ -73,12 +105,17 @@ func summarizeMarkdown(content string) string {
 
 func (h *HistoryStore) readIndex(uid int64, realFilePath string) docHistoryIndex {
 	docKey := sha256Hex([]byte(realFilePath))
-	raw, err := os.ReadFile(h.indexPath(uid, realFilePath))
+	target := h.indexPath(uid, realFilePath)
+	raw, err := os.ReadFile(target)
 	if err == nil {
 		var parsed docHistoryIndex
 		if json.Unmarshal(raw, &parsed) == nil && parsed.Entries != nil {
 			return parsed
 		}
+		// Preserve corrupted index instead of silently losing evidence
+		corruptCopy := fmt.Sprintf("%s.corrupt.%d", target, time.Now().Unix())
+		_ = os.Rename(target, corruptCopy)
+		log.Printf("[history] corrupted index backed up to %s", corruptCopy)
 	}
 	return docHistoryIndex{DocKey: docKey, Entries: []HistorySnapshotMeta{}}
 }
@@ -91,22 +128,70 @@ func (h *HistoryStore) writeIndex(uid int64, realFilePath string, idx docHistory
 	if err != nil {
 		return err
 	}
-	target := h.indexPath(uid, realFilePath)
-	tmp := target + "." + randomHexID(6) + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
+	return writeFileAtomic(h.indexPath(uid, realFilePath), raw, 0o600)
+}
+
+func (h *HistoryStore) gcOrphanObjectsLocked(uid int64) {
+	referenced := make(map[string]struct{})
+	idxEntries, err := os.ReadDir(h.indexDir(uid))
+	if err != nil {
+		return
 	}
-	return os.Rename(tmp, target)
+	for _, d := range idxEntries {
+		if !strings.HasSuffix(d.Name(), ".json") {
+			continue
+		}
+		raw, rerr := os.ReadFile(filepath.Join(h.indexDir(uid), d.Name()))
+		if rerr != nil {
+			continue
+		}
+		var parsed docHistoryIndex
+		if json.Unmarshal(raw, &parsed) != nil {
+			continue
+		}
+		for _, e := range parsed.Entries {
+			referenced[e.SHA256] = struct{}{}
+		}
+	}
+	objEntries, err := os.ReadDir(h.objectsDir(uid))
+	if err != nil {
+		return
+	}
+	for _, d := range objEntries {
+		name := d.Name()
+		if !strings.HasSuffix(name, ".md") {
+			continue
+		}
+		sha := strings.TrimSuffix(name, ".md")
+		if _, ok := referenced[sha]; !ok {
+			_ = os.Remove(filepath.Join(h.objectsDir(uid), name))
+		}
+	}
+}
+
+func (h *HistoryStore) RecordInitialIfEmpty(uid int64, realFilePath, content string) {
+	if len(content) > maxSnapshotBytes {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	idx := h.readIndex(uid, realFilePath)
+	if len(idx.Entries) > 0 {
+		return
+	}
+	_, _ = h.recordSnapshotLocked(uid, realFilePath, content, "initial")
 }
 
 func (h *HistoryStore) RecordSnapshot(uid int64, realFilePath, content, reason string) (*HistorySnapshotMeta, error) {
 	if len(content) > maxSnapshotBytes {
 		return nil, nil
 	}
-
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.recordSnapshotLocked(uid, realFilePath, content, reason)
+}
 
+func (h *HistoryStore) recordSnapshotLocked(uid int64, realFilePath, content, reason string) (*HistorySnapshotMeta, error) {
 	if err := h.ensureDirs(uid); err != nil {
 		return nil, err
 	}
@@ -121,12 +206,7 @@ func (h *HistoryStore) RecordSnapshot(uid int64, realFilePath, content, reason s
 
 	objPath := filepath.Join(h.objectsDir(uid), digest+".md")
 	if _, err := os.Stat(objPath); os.IsNotExist(err) {
-		tmpObj := objPath + "." + randomHexID(6) + ".tmp"
-		if err := os.WriteFile(tmpObj, []byte(content), 0o600); err != nil {
-			return nil, err
-		}
-		if err := os.Rename(tmpObj, objPath); err != nil {
-			_ = os.Remove(tmpObj)
+		if err := writeFileAtomic(objPath, []byte(content), 0o600); err != nil {
 			return nil, err
 		}
 	}
@@ -146,15 +226,46 @@ func (h *HistoryStore) RecordSnapshot(uid int64, realFilePath, content, reason s
 		Summary:    summarizeMarkdown(content),
 	}
 
+	trimmed := false
 	idx.Entries = append([]HistorySnapshotMeta{meta}, idx.Entries...)
 	if len(idx.Entries) > maxSnapshotsPerDoc {
 		idx.Entries = idx.Entries[:maxSnapshotsPerDoc]
+		trimmed = true
 	}
 
 	if err := h.writeIndex(uid, realFilePath, idx); err != nil {
 		return nil, err
 	}
+	if trimmed {
+		h.gcOrphanObjectsLocked(uid)
+	}
 	return &meta, nil
+}
+
+func (h *HistoryStore) MigrateDocumentPath(uid int64, oldRealPath, newRealPath string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	oldIdxPath := h.indexPath(uid, oldRealPath)
+	raw, err := os.ReadFile(oldIdxPath)
+	if err != nil {
+		return
+	}
+	var parsed docHistoryIndex
+	if json.Unmarshal(raw, &parsed) != nil {
+		return
+	}
+	parsed.DocKey = sha256Hex([]byte(newRealPath))
+	if err := h.writeIndex(uid, newRealPath, parsed); err == nil {
+		_ = os.Remove(oldIdxPath)
+	}
+}
+
+func (h *HistoryStore) RemoveDocumentHistory(uid int64, realFilePath string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := os.Remove(h.indexPath(uid, realFilePath)); err == nil {
+		h.gcOrphanObjectsLocked(uid)
+	}
 }
 
 func (h *HistoryStore) ListSnapshots(uid int64, realFilePath string) []HistorySnapshotMeta {

@@ -11,6 +11,7 @@ export interface ExportModalProps {
   open: boolean;
   markdown: string;
   docTitle: string;
+  docPath?: string | null;
   currentTheme: HtmlExportTheme;
   isPlainText?: boolean;
   onClose: () => void;
@@ -18,13 +19,14 @@ export interface ExportModalProps {
 }
 
 /**
- * Clean Typora-style export dialog supporting PDF, standalone HTML (with KaTeX math),
- * Word (.docx), and Markdown (.md) copy.
+ * Clean Typora-style export dialog supporting PDF, standalone HTML (with KaTeX & inlined NAS images),
+ * Word (.docx), and Markdown / plain-text copy.
  */
 export const ExportModal: React.FC<ExportModalProps> = ({
   open,
   markdown,
   docTitle,
+  docPath,
   currentTheme,
   isPlainText = false,
   onClose,
@@ -36,7 +38,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -86,7 +91,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <strong>PDF</strong>
               <small>
                 {isPlainText
-                  ? '干净打印 / 另存为 PDF'
+                  ? '完整纯文本打印 / 另存为 PDF'
                   : '干净排版打印 / 另存为 PDF，完整保留公式、表格与流程图'}
               </small>
             </span>
@@ -95,54 +100,55 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
           {!isPlainText && (
             <>
-          <button
-            type="button"
-            className="fnos-export-row"
-            disabled={busyId !== null}
-            onClick={() =>
-              void runAction(
-                'html',
-                () =>
-                  exportStandaloneHtml(
-                    markdown,
-                    docTitle,
-                    htmlTheme === 'follow' ? currentTheme : 'light',
-                  ),
-                '已导出独立 HTML 文件',
-              )
-            }
-          >
-            <span className="fnos-export-row-icon">
-              <Code size={18} />
-            </span>
-            <span className="fnos-export-row-body">
-              <strong>{busyId === 'html' ? '正在生成 HTML…' : 'HTML'}</strong>
-              <small>内嵌样式与 KaTeX 公式，浏览器离线打开即看</small>
-            </span>
-            <span className="fnos-export-row-ext">.html</span>
-          </button>
+              <button
+                type="button"
+                className="fnos-export-row"
+                disabled={busyId !== null}
+                onClick={() =>
+                  void runAction(
+                    'html',
+                    () =>
+                      exportStandaloneHtml(
+                        markdown,
+                        docTitle,
+                        htmlTheme === 'follow' ? currentTheme : 'light',
+                        docPath,
+                      ),
+                    '已导出独立 HTML 文件',
+                  )
+                }
+              >
+                <span className="fnos-export-row-icon">
+                  <Code size={18} />
+                </span>
+                <span className="fnos-export-row-body">
+                  <strong>{busyId === 'html' ? '正在生成 HTML…' : 'HTML'}</strong>
+                  <small>内嵌样式、本地图片与 KaTeX 公式，浏览器离线打开即看</small>
+                </span>
+                <span className="fnos-export-row-ext">.html</span>
+              </button>
 
-          <button
-            type="button"
-            className="fnos-export-row"
-            disabled={busyId !== null}
-            onClick={() =>
-              void runAction(
-                'docx',
-                () => exportWordDocx(markdown, docTitle),
-                '已导出 Word (.docx) 文档',
-              )
-            }
-          >
-            <span className="fnos-export-row-icon">
-              <FileText size={18} />
-            </span>
-            <span className="fnos-export-row-body">
-              <strong>{busyId === 'docx' ? '正在生成 Word…' : 'Word (.docx)'}</strong>
-              <small>纯本地生成标准 Word 文档，保留标题、列表、代码块与表格</small>
-            </span>
-            <span className="fnos-export-row-ext">.docx</span>
-          </button>
+              <button
+                type="button"
+                className="fnos-export-row"
+                disabled={busyId !== null}
+                onClick={() =>
+                  void runAction(
+                    'docx',
+                    () => exportWordDocx(markdown, docTitle),
+                    '已导出 Word (.docx) 文档',
+                  )
+                }
+              >
+                <span className="fnos-export-row-icon">
+                  <FileText size={18} />
+                </span>
+                <span className="fnos-export-row-body">
+                  <strong>{busyId === 'docx' ? '正在生成 Word…' : 'Word (.docx)'}</strong>
+                  <small>纯本地生成标准 Word 文档，保留标题、多级列表、超链接、代码块与表格</small>
+                </span>
+                <span className="fnos-export-row-ext">.docx</span>
+              </button>
             </>
           )}
 
@@ -175,23 +181,23 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
         {!isPlainText && (
           <div className="fnos-export-footer">
-          <span className="fnos-export-opt-label">HTML 导出外观：</span>
-          <div className="fnos-export-opt-pills">
-            <button
-              type="button"
-              className={htmlTheme === 'light' ? 'active' : ''}
-              onClick={() => setHtmlTheme('light')}
-            >
-              浅色文档（推荐）
-            </button>
-            <button
-              type="button"
-              className={htmlTheme === 'follow' ? 'active' : ''}
-              onClick={() => setHtmlTheme('follow')}
-            >
-              跟随当前主题
-            </button>
-          </div>
+            <span className="fnos-export-opt-label">HTML 导出外观：</span>
+            <div className="fnos-export-opt-pills">
+              <button
+                type="button"
+                className={htmlTheme === 'light' ? 'active' : ''}
+                onClick={() => setHtmlTheme('light')}
+              >
+                浅色文档（推荐）
+              </button>
+              <button
+                type="button"
+                className={htmlTheme === 'follow' ? 'active' : ''}
+                onClick={() => setHtmlTheme('follow')}
+              >
+                跟随当前主题
+              </button>
+            </div>
           </div>
         )}
       </div>

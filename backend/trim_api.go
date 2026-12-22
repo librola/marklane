@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -20,11 +21,12 @@ import (
 const (
 	defaultTrimSocketPath = "/var/run/trim_open_gateway_apiscope.socket"
 	trimAPIEndpoint       = "/api/v1/trimapp"
-	maxTrimResponseBytes  = 1024 * 1024
+	maxTrimResponseBytes  = 2 * 1024 * 1024
+	trimPathBatchSize     = 100
 )
 
 var allowedTrimRequests = map[string]struct{}{
-	"trim.system.getPlatformConfig":       {},
+	"trim.system.getPlatformConfig":        {},
 	"trim.file.getSharedAccessibleFolders": {},
 	"trim.file.delSharedAccessibleFolder":  {},
 	"trim.file.getUserAccessibleFolders":   {},
@@ -60,7 +62,7 @@ func NewUnixSocketTrimClient(appName, socketPath string) *UnixSocketTrimClient {
 		socketPath: socketPath,
 		httpClient: &http.Client{
 			Transport: transport,
-			Timeout:   8 * time.Second,
+			Timeout:   10 * time.Second,
 		},
 	}
 }
@@ -101,7 +103,12 @@ func (c *UnixSocketTrimClient) callTrimAPI(reqName string, data map[string]any, 
 		return err
 	}
 
-	httpReq, err := http.NewRequest(http.MethodPost, "http://unix"+trimAPIEndpoint, bytes.NewReader(bodyBytes))
+	httpReq, err := http.NewRequestWithContext(
+		context.Background(),
+		http.MethodPost,
+		"http://unix"+trimAPIEndpoint,
+		bytes.NewReader(bodyBytes),
+	)
 	if err != nil {
 		return err
 	}
@@ -110,6 +117,7 @@ func (c *UnixSocketTrimClient) callTrimAPI(reqName string, data map[string]any, 
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
+		log.Printf("[trim-api] socket transport error req=%s reqId=%s: %v", reqName, reqID, err)
 		return &TrimApiError{
 			HTTPStatus: http.StatusBadGateway,
 			ReqID:      reqID,
@@ -126,6 +134,12 @@ func (c *UnixSocketTrimClient) callTrimAPI(reqName string, data map[string]any, 
 	if len(raw) > maxTrimResponseBytes {
 		return &TrimApiError{HTTPStatus: http.StatusBadGateway, ReqID: reqID, Message: "Trim API response exceeded limit"}
 	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 && out == nil {
+			return nil
+		}
+		return &TrimApiError{HTTPStatus: http.StatusBadGateway, ReqID: reqID, Message: "Trim API returned empty response"}
+	}
 
 	var envelope struct {
 		ReqID string          `json:"reqId"`
@@ -133,10 +147,8 @@ func (c *UnixSocketTrimClient) callTrimAPI(reqName string, data map[string]any, 
 		Msg   string          `json:"msg"`
 		Data  json.RawMessage `json:"data"`
 	}
-	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &envelope); err != nil {
-			return &TrimApiError{HTTPStatus: resp.StatusCode, ReqID: reqID, Message: "Trim API returned invalid JSON"}
-		}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return &TrimApiError{HTTPStatus: resp.StatusCode, ReqID: reqID, Message: "Trim API returned invalid JSON"}
 	}
 
 	finalReqID := envelope.ReqID
@@ -160,8 +172,9 @@ func (c *UnixSocketTrimClient) callTrimAPI(reqName string, data map[string]any, 
 		return &TrimApiError{HTTPStatus: resp.StatusCode, Code: envelope.Code, ReqID: finalReqID, Message: msg}
 	}
 
-	if out != nil && len(envelope.Data) > 0 && string(envelope.Data) != "null" {
-		if err := json.Unmarshal(envelope.Data, out); err != nil {
+	trimmedData := bytes.TrimSpace(envelope.Data)
+	if out != nil && len(trimmedData) > 0 && !bytes.Equal(trimmedData, []byte("null")) {
+		if err := json.Unmarshal(trimmedData, out); err != nil {
 			return &TrimApiError{HTTPStatus: resp.StatusCode, ReqID: finalReqID, Message: "Failed decoding Trim API payload"}
 		}
 	}
@@ -206,13 +219,20 @@ func (c *UnixSocketTrimClient) CheckUserACL(uid int64, paths []string) ([]AclPer
 	if len(paths) == 0 {
 		return []AclPermission{}, nil
 	}
-	var raw []AclPermission
-	if err := c.callTrimAPI("trim.file.checkUserACL", map[string]any{"uid": uid, "path": paths}, &raw); err != nil {
-		return nil, err
-	}
-	byPath := make(map[string]AclPermission, len(raw))
-	for _, item := range raw {
-		byPath[item.Path] = item
+	byPath := make(map[string]AclPermission, len(paths))
+	for start := 0; start < len(paths); start += trimPathBatchSize {
+		end := start + trimPathBatchSize
+		if end > len(paths) {
+			end = len(paths)
+		}
+		chunk := paths[start:end]
+		var raw []AclPermission
+		if err := c.callTrimAPI("trim.file.checkUserACL", map[string]any{"uid": uid, "path": chunk}, &raw); err != nil {
+			return nil, err
+		}
+		for _, item := range raw {
+			byPath[item.Path] = item
+		}
 	}
 	out := make([]AclPermission, len(paths))
 	for i, p := range paths {
@@ -232,9 +252,20 @@ func (c *UnixSocketTrimClient) ConvertPath(paths []string, language string) ([]S
 	if language == "" {
 		language = "zh-CN"
 	}
-	var out []SemanticPathItem
-	if err := c.callTrimAPI("trim.file.convertPath", map[string]any{"path": paths, "language": language}, &out); err != nil {
-		return nil, err
+	out := make([]SemanticPathItem, 0, len(paths))
+	for start := 0; start < len(paths); start += trimPathBatchSize {
+		end := start + trimPathBatchSize
+		if end > len(paths) {
+			end = len(paths)
+		}
+		var chunkOut []SemanticPathItem
+		if err := c.callTrimAPI("trim.file.convertPath", map[string]any{
+			"path":     paths[start:end],
+			"language": language,
+		}, &chunkOut); err != nil {
+			return nil, err
+		}
+		out = append(out, chunkOut...)
 	}
 	return out, nil
 }

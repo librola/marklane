@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Command, X } from 'lucide-react';
 
 export interface PaletteCommand {
@@ -17,6 +17,7 @@ export interface CommandPaletteProps {
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, commands, onClose }) => {
   const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState(0);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -29,7 +30,29 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, commands, 
     );
   }, [commands, query]);
 
+  useEffect(() => {
+    if (!open) {
+      setQuery('');
+      setActiveIndex(0);
+      return;
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query]);
+
   if (!open) return null;
+
+  const safeIndex = Math.min(activeIndex, Math.max(0, filtered.length - 1));
 
   return (
     <div className="fnos-modal-backdrop" onClick={onClose}>
@@ -40,12 +63,23 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, commands, 
             type="text"
             autoFocus
             value={query}
-            placeholder="输入命令或快捷键（如 分屏、排版、沉浸、导出、主题）…"
+            placeholder="输入命令或快捷键（如 分屏、专注、沉浸、导出、主题）…"
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Escape') onClose();
-              if (e.key === 'Enter' && filtered[0]) {
-                filtered[0].run();
+              if (e.key === 'Escape') {
+                e.stopPropagation();
+                onClose();
+              } else if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setActiveIndex((prev) => (filtered.length ? (prev + 1) % filtered.length : 0));
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setActiveIndex((prev) =>
+                  filtered.length ? (prev - 1 + filtered.length) % filtered.length : 0,
+                );
+              } else if (e.key === 'Enter' && filtered[safeIndex]) {
+                e.preventDefault();
+                filtered[safeIndex]!.run();
                 onClose();
               }
             }}
@@ -55,11 +89,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, commands, 
           </button>
         </div>
         <div className="fnos-palette-list">
-          {filtered.map((cmd) => (
+          {filtered.map((cmd, idx) => (
             <button
               type="button"
               key={cmd.id}
-              className="fnos-palette-item"
+              className={`fnos-palette-item ${idx === safeIndex ? 'selected' : ''}`}
+              onMouseEnter={() => setActiveIndex(idx)}
               onClick={() => {
                 cmd.run();
                 onClose();

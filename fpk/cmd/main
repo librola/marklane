@@ -22,7 +22,11 @@ is_running() {
   [ -f "$PID_FILE" ] || return 1
   IFS= read -r pid < "$PID_FILE" || return 1
   [[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != 1 ]] || return 1
-  kill -0 "$pid" 2>/dev/null
+  kill -0 "$pid" 2>/dev/null || return 1
+  if [ -r "/proc/${pid}/cmdline" ]; then
+    tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null | grep -q "fnos-md-editor" || return 1
+  fi
+  return 0
 }
 
 is_ready() {
@@ -77,6 +81,14 @@ start_app() {
   if ! rm -f "$PID_FILE" "$SOCKET_FILE"; then
     fail "无法清理陈旧的 PID 或 Socket 文件。"
     return 1
+  fi
+
+  # Rotate log file if it exceeds 10 MiB to keep TRIM_PKGVAR bounded
+  if [ -f "$LOG_FILE" ]; then
+    log_size=$(wc -c < "$LOG_FILE" 2>/dev/null || echo 0)
+    if [ "$log_size" -gt 10485760 ]; then
+      mv -f "$LOG_FILE" "${LOG_FILE}.1" 2>/dev/null || true
+    fi
   fi
 
   (

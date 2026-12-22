@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import type { Compartment } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 
 export interface SourceEditorProps {
@@ -15,8 +16,9 @@ export interface SourceEditorProps {
 }
 
 /**
- * Lazy-loaded CodeMirror 6 source editor.
- * Scopes undo history per `docKey` and disables heavy highlighting on >2 MiB large files.
+ * Lazy-loaded CodeMirror 6 source / plain-text editor.
+ * - Reads latestValueRef & pendingJumpRef after async chunk import so no edits or jumps are lost.
+ * - Uses Compartments for isDark & editable so theme switches preserve undo history and cursor.
  */
 export const SourceEditor: React.FC<SourceEditorProps> = ({
   docKey,
@@ -32,13 +34,56 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const cmModulesRef = useRef<{
+    cmView: typeof import('@codemirror/view');
+    cmState: typeof import('@codemirror/state');
+    themeComp: Compartment;
+    editableComp: Compartment;
+  } | null>(null);
+
+  const latestValueRef = useRef<string>(value);
   const lastEmittedRef = useRef<string>(value);
+  const pendingJumpRef = useRef<{ line: number; seq: number } | null>(jumpToLine ?? null);
   const onChangeRef = useRef(onChange);
   const onScrollRef = useRef(onScrollRatio);
+  const editableRef = useRef(editable);
+  const isDarkRef = useRef(isDark);
   const syncingRef = useRef(false);
 
+  latestValueRef.current = value;
   onChangeRef.current = onChange;
   onScrollRef.current = onScrollRatio;
+  editableRef.current = editable;
+  isDarkRef.current = isDark;
+
+  const buildThemeExt = (cmView: typeof import('@codemirror/view'), dark: boolean) =>
+    cmView.EditorView.theme(
+      {
+        '&': {
+          height: '100%',
+          fontSize: '14px',
+          backgroundColor: 'transparent',
+          color: 'var(--text-primary)',
+        },
+        '.cm-scroller': {
+          fontFamily: 'var(--font-mono)',
+          lineHeight: '1.7',
+          padding: '24px 16px 64px',
+        },
+        '.cm-gutters': {
+          backgroundColor: 'transparent',
+          color: 'var(--text-muted)',
+          borderRight: '1px solid var(--border-subtle)',
+        },
+        '.cm-activeLine': {
+          backgroundColor: 'var(--surface-hover)',
+        },
+        '.cm-cursor': {
+          borderLeftColor: 'var(--accent)',
+        },
+      },
+      { dark },
+    );
 
   useEffect(() => {
     let destroyed = false;
@@ -63,6 +108,9 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
 
       if (destroyed || !hostRef.current) return;
 
+      const themeComp = new cmState.Compartment();
+      const editableComp = new cmState.Compartment();
+
       const extensions = [
         cmView.lineNumbers(),
         cmView.highlightActiveLine(),
@@ -75,8 +123,10 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
           ...cmSearch.searchKeymap,
           cmCmds.indentWithTab,
         ]),
-        cmState.EditorState.readOnly.of(!editable),
-        cmView.EditorView.editable.of(editable),
+        editableComp.of([
+          cmState.EditorState.readOnly.of(!editableRef.current),
+          cmView.EditorView.editable.of(editableRef.current),
+        ]),
         cmView.EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             const nextText = update.state.doc.toString();
@@ -84,33 +134,7 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
             onChangeRef.current(nextText);
           }
         }),
-        cmView.EditorView.theme(
-          {
-            '&': {
-              height: '100%',
-              fontSize: '14px',
-              backgroundColor: 'transparent',
-              color: 'var(--text-primary)',
-            },
-            '.cm-scroller': {
-              fontFamily: 'var(--font-mono)',
-              lineHeight: '1.7',
-              padding: '24px 16px 64px',
-            },
-            '.cm-gutters': {
-              backgroundColor: 'transparent',
-              color: 'var(--text-muted)',
-              borderRight: '1px solid var(--border-subtle)',
-            },
-            '.cm-activeLine': {
-              backgroundColor: 'var(--surface-hover)',
-            },
-            '.cm-cursor': {
-              borderLeftColor: 'var(--accent)',
-            },
-          },
-          { dark: isDark },
-        ),
+        themeComp.of(buildThemeExt(cmView, isDarkRef.current)),
       ];
 
       if (!largeFileMode && !plainTextMode) {
@@ -121,8 +145,10 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
         );
       }
 
+      // Always read latestValueRef after async dynamic import!
+      const initialDoc = latestValueRef.current;
       const state = cmState.EditorState.create({
-        doc: value,
+        doc: initialDoc,
         extensions,
       });
 
@@ -131,9 +157,17 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
         parent: hostRef.current,
       });
       viewRef.current = view;
-      lastEmittedRef.current = value;
+      cmModulesRef.current = { cmView, cmState, themeComp, editableComp };
+      lastEmittedRef.current = initialDoc;
       scrollerEl = view.scrollDOM;
       scrollerEl.addEventListener('scroll', handleScroll, { passive: true });
+
+      if (pendingJumpRef.current && pendingJumpRef.current.line >= 1) {
+        const clamped = Math.min(view.state.doc.lines, Math.max(1, pendingJumpRef.current.line));
+        const lineInfo = view.state.doc.line(clamped);
+        view.dispatch({ selection: { anchor: lineInfo.from }, scrollIntoView: true });
+        pendingJumpRef.current = null;
+      }
     }
 
     void mount();
@@ -145,8 +179,32 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
       }
       viewRef.current?.destroy();
       viewRef.current = null;
+      cmModulesRef.current = null;
     };
-  }, [docKey, editable, isDark, largeFileMode, plainTextMode]);
+  }, [docKey, largeFileMode, plainTextMode]);
+
+  // Dynamically reconfigure theme without destroying EditorView or undo stack
+  useEffect(() => {
+    const view = viewRef.current;
+    const mods = cmModulesRef.current;
+    if (!view || !mods) return;
+    view.dispatch({
+      effects: mods.themeComp.reconfigure(buildThemeExt(mods.cmView, isDark)),
+    });
+  }, [isDark]);
+
+  // Dynamically reconfigure editable without destroying EditorView or undo stack
+  useEffect(() => {
+    const view = viewRef.current;
+    const mods = cmModulesRef.current;
+    if (!view || !mods) return;
+    view.dispatch({
+      effects: mods.editableComp.reconfigure([
+        mods.cmState.EditorState.readOnly.of(!editable),
+        mods.cmView.EditorView.editable.of(editable),
+      ]),
+    });
+  }, [editable]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -174,8 +232,12 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
   }, [externalScrollRatio]);
 
   useEffect(() => {
+    if (!jumpToLine || jumpToLine.line < 1) return;
     const view = viewRef.current;
-    if (!view || !jumpToLine || jumpToLine.line < 1) return;
+    if (!view) {
+      pendingJumpRef.current = jumpToLine;
+      return;
+    }
     const lineCount = view.state.doc.lines;
     const clamped = Math.min(lineCount, Math.max(1, jumpToLine.line));
     const lineInfo = view.state.doc.line(clamped);
@@ -183,6 +245,7 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
       selection: { anchor: lineInfo.from },
       scrollIntoView: true,
     });
+    pendingJumpRef.current = null;
   }, [jumpToLine]);
 
   return <div ref={hostRef} className="fnos-source-editor" />;

@@ -14,6 +14,7 @@ import {
   Palette,
   PanelLeft,
   Save,
+  ShieldAlert,
   X,
 } from 'lucide-react';
 import {
@@ -77,6 +78,15 @@ function isPlainTextPath(filePath?: string | null): boolean {
   return Boolean(filePath && /\.txt$/i.test(filePath));
 }
 
+function isTabDirty(
+  content: string,
+  encoding: SupportedEncoding,
+  lineEnding: LineEnding,
+  doc: OpenedDocument,
+): boolean {
+  return content !== doc.content || encoding !== doc.encoding || lineEnding !== doc.lineEnding;
+}
+
 interface OpenTab {
   doc: OpenedDocument;
   content: string;
@@ -87,11 +97,37 @@ interface OpenTab {
   reloadRev: number;
 }
 
+interface ConflictState {
+  path: string;
+  payload: ConflictPayload;
+}
+
+interface PendingEntryAuth {
+  filePath: string;
+  parentDir?: string;
+  semanticParentDir?: string;
+}
+
 export const App: React.FC = () => {
+  const hasExplicitSavedThemeRef = useRef<boolean>(
+    Boolean(typeof window !== 'undefined' && localStorage.getItem('fnos-md:theme')),
+  );
+
   const [themeId, setThemeId] = useState<ThemeId>(() => {
     const saved = localStorage.getItem('fnos-md:theme') as ThemeId | null;
-    return THEMES.some((t) => t.id === saved) ? saved! : 'light';
+    if (THEMES.some((t) => t.id === saved)) return saved!;
+    const prefersDark =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+    return prefersDark ? 'dark' : 'light';
   });
+
+  const selectTheme = useCallback((next: ThemeId) => {
+    hasExplicitSavedThemeRef.current = true;
+    localStorage.setItem('fnos-md:theme', next);
+    setThemeId(next);
+  }, []);
+
   const [viewMode, setViewMode] = useState<ViewMode>('wysiwyg');
   const [paperWidth, setPaperWidth] = useState<PaperWidth>('normal');
   const [immersive, setImmersive] = useState(false);
@@ -113,6 +149,7 @@ export const App: React.FC = () => {
 
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [activePath, setActivePath] = useState<string | null>(null);
+  const [pendingEntry, setPendingEntry] = useState<PendingEntryAuth | null>(null);
 
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
   const [searchStats, setSearchStats] = useState<{
@@ -131,13 +168,29 @@ export const App: React.FC = () => {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
-  const [conflict, setConflict] = useState<ConflictPayload | null>(null);
+  const [conflict, setConflict] = useState<ConflictState | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
   const autoSaveTimerRef = useRef<number | null>(null);
   const themeMenuRef = useRef<HTMLDivElement | null>(null);
+  const panesRef = useRef<HTMLDivElement | null>(null);
   const jumpSeqRef = useRef(0);
+  const openSeqRef = useRef(0);
+  const openAbortRef = useRef<AbortController | null>(null);
+  const searchSeqRef = useRef(0);
+  const searchAbortRef = useRef<AbortController | null>(null);
+
+  const tabsRef = useRef<OpenTab[]>(tabs);
+  tabsRef.current = tabs;
+  const activePathRef = useRef<string | null>(activePath);
+  activePathRef.current = activePath;
+  const expandedDirsRef = useRef<Record<string, boolean>>(expandedDirs);
+  expandedDirsRef.current = expandedDirs;
+  const pendingEntryRef = useRef<PendingEntryAuth | null>(pendingEntry);
+  pendingEntryRef.current = pendingEntry;
+  const savingPathsRef = useRef<Set<string>>(new Set());
+  const queuedSavePathsRef = useRef<Set<string>>(new Set());
 
   const activeTheme = useMemo(
     () => THEMES.find((t) => t.id === themeId) ?? THEMES[0]!,
@@ -146,6 +199,10 @@ export const App: React.FC = () => {
   const activeTab = useMemo(
     () => tabs.find((t) => t.doc.path === activePath) ?? null,
     [tabs, activePath],
+  );
+  const conflictTab = useMemo(
+    () => (conflict ? tabs.find((t) => t.doc.path === conflict.path) ?? null : null),
+    [tabs, conflict],
   );
   const activeIsPlainText = useMemo(
     () => isPlainTextPath(activeTab?.doc.path),
@@ -157,16 +214,15 @@ export const App: React.FC = () => {
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 2800);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3000);
   }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = themeId;
     document.documentElement.dataset.polarity = activeTheme.dark ? 'dark' : 'light';
-    localStorage.setItem('fnos-md:theme', themeId);
   }, [themeId, activeTheme.dark]);
 
-  // Close theme popover on outside click or Escape (works on touch screens too)
+  // Close theme popover on outside click or Escape
   useEffect(() => {
     if (!themeMenuOpen) return;
     const onDocMouseDown = (e: MouseEvent) => {
@@ -175,7 +231,10 @@ export const App: React.FC = () => {
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setThemeMenuOpen(false);
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setThemeMenuOpen(false);
+      }
     };
     document.addEventListener('mousedown', onDocMouseDown);
     window.addEventListener('keydown', onKey);
@@ -185,54 +244,70 @@ export const App: React.FC = () => {
     };
   }, [themeMenuOpen]);
 
-  const loadDirectory = useCallback(async (dirPath: string) => {
-    try {
-      const res = await api.listTree(dirPath);
-      setTreeCache((prev) => ({ ...prev, [dirPath]: res.entries }));
-      return res.entries;
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : '读取目录失败');
-      return [];
-    }
-  }, [showToast]);
+  const loadDirectory = useCallback(
+    async (dirPath: string) => {
+      try {
+        const res = await api.listTree(dirPath);
+        setTreeCache((prev) => ({ ...prev, [dirPath]: res.entries }));
+        return res.entries;
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '读取目录失败');
+        return [];
+      }
+    },
+    [showToast],
+  );
 
   const openDocument = useCallback(
     async (
       filePath: string,
-      opts?: { encoding?: SupportedEncoding; entry?: boolean; jumpLine?: number },
-    ) => {
-      const existing = tabs.find((t) => t.doc.path === filePath);
-      if (existing && !opts?.encoding) {
+      opts?: { encoding?: SupportedEncoding; entry?: boolean; jumpLine?: number; forceReload?: boolean },
+    ): Promise<boolean> => {
+      const existing = tabsRef.current.find((t) => t.doc.path === filePath);
+      if (existing && !opts?.encoding && !opts?.forceReload) {
+        openSeqRef.current += 1;
         setActivePath(filePath);
+        setPendingEntry(null);
         if (opts?.jumpLine) {
           jumpSeqRef.current += 1;
           setSourceJump({ line: opts.jumpLine, seq: jumpSeqRef.current });
         }
-        return;
+        return true;
       }
+
+      openAbortRef.current?.abort();
+      const controller = new AbortController();
+      openAbortRef.current = controller;
+      const mySeq = ++openSeqRef.current;
 
       try {
         const doc = await api.openFile(filePath, {
           encoding: opts?.encoding,
           entry: opts?.entry,
+          signal: controller.signal,
         });
+        if (mySeq !== openSeqRef.current) return false;
+
         setTabs((prev) => {
-          const prevTab = prev.find((t) => t.doc.path === doc.path);
-          const filtered = prev.filter((t) => t.doc.path !== doc.path);
-          return [
-            ...filtered,
-            {
-              doc,
-              content: doc.content,
-              dirty: false,
-              saving: false,
-              encoding: doc.encoding,
-              lineEnding: doc.lineEnding,
-              reloadRev: (prevTab?.reloadRev ?? 0) + 1,
-            },
-          ];
+          const idx = prev.findIndex((t) => t.doc.path === doc.path);
+          const nextTab: OpenTab = {
+            doc,
+            content: doc.content,
+            dirty: false,
+            saving: false,
+            encoding: doc.encoding,
+            lineEnding: doc.lineEnding,
+            reloadRev: (idx >= 0 ? prev[idx]!.reloadRev : 0) + 1,
+          };
+          if (idx >= 0) {
+            const copy = [...prev];
+            copy[idx] = nextTab;
+            return copy;
+          }
+          return [...prev, nextTab];
         });
         setActivePath(doc.path);
+        setPendingEntry(null);
         if (doc.largeFileMode) {
           setViewMode('source');
           showToast('检测到大文件（>2 MiB），已自动切换至轻量源码模式以保障流畅');
@@ -244,11 +319,33 @@ export const App: React.FC = () => {
         if (window.innerWidth < 768) {
           setSidebarOpen(false);
         }
+        return true;
       } catch (err) {
+        if (mySeq !== openSeqRef.current) return false;
+        if (err instanceof ApiClientError && err.code === 'TIMEOUT_OR_ABORTED') return false;
+
+        if (
+          err instanceof ApiClientError &&
+          (err.code === 'NOT_AUTHORIZED' || err.code === 'ACL_DENIED')
+        ) {
+          const details = (err.payload?.details ?? {}) as {
+            parentDir?: string;
+            semanticParentDir?: string;
+          };
+          const fallbackParent = filePath.includes('/')
+            ? filePath.slice(0, filePath.lastIndexOf('/'))
+            : undefined;
+          setPendingEntry({
+            filePath,
+            parentDir: details.parentDir || fallbackParent,
+            semanticParentDir: details.semanticParentDir,
+          });
+        }
         showToast(err instanceof Error ? err.message : '打开文档失败');
+        return false;
       }
     },
-    [tabs, showToast],
+    [showToast],
   );
 
   const refreshRoots = useCallback(
@@ -257,15 +354,63 @@ export const App: React.FC = () => {
         const { userRoots: uRoots, sharedRoots: sRoots } = await api.getRoots();
         setUserRoots(uRoots);
         setSharedRoots(sRoots);
-        const firstRoot = uRoots[0] ?? sRoots[0];
-        if (firstRoot) {
-          setExpandedDirs((prev) => ({ ...prev, [firstRoot.path]: true }));
-          const entries = await loadDirectory(firstRoot.path);
-          if (autoOpenFirst) {
-            const firstMd = entries.find((e) => !e.isDirectory && e.isMarkdown);
-            if (firstMd) {
-              await openDocument(firstMd.path);
+
+        const allRoots = [...uRoots, ...sRoots];
+        const validRootPaths = allRoots.map((r) => r.path);
+
+        // Prune revoked roots from treeCache & expandedDirs
+        const isUnderAnyRoot = (p: string) =>
+          validRootPaths.some((r) => p === r || p.startsWith(`${r}/`));
+
+        setTreeCache((prev) => {
+          const next: Record<string, DirectoryEntry[]> = {};
+          for (const [k, v] of Object.entries(prev)) {
+            if (isUnderAnyRoot(k)) next[k] = v;
+          }
+          return next;
+        });
+
+        const dirsToReload = new Set<string>();
+        for (const [dir, isExp] of Object.entries(expandedDirsRef.current)) {
+          if (isExp && isUnderAnyRoot(dir)) {
+            dirsToReload.add(dir);
+          }
+        }
+        for (const r of allRoots) {
+          if (expandedDirsRef.current[r.path] === undefined) {
+            dirsToReload.add(r.path);
+          }
+        }
+
+        if (dirsToReload.size > 0) {
+          setExpandedDirs((prev) => {
+            const next: Record<string, boolean> = {};
+            for (const [k, v] of Object.entries(prev)) {
+              if (isUnderAnyRoot(k)) next[k] = v;
             }
+            for (const d of dirsToReload) {
+              next[d] = true;
+            }
+            return next;
+          });
+          await Promise.all(Array.from(dirsToReload).map((d) => loadDirectory(d)));
+        }
+
+        // If a pending file was waiting for folder authorization, open it automatically now!
+        if (pendingEntryRef.current) {
+          const pendingPath = pendingEntryRef.current.filePath;
+          const opened = await openDocument(pendingPath, { entry: true, forceReload: true });
+          if (opened) {
+            showToast('目录已授权，已自动打开目标文档');
+            return;
+          }
+        }
+
+        if (autoOpenFirst && allRoots[0] && tabsRef.current.length === 0) {
+          const firstEntries = await loadDirectory(allRoots[0].path);
+          const firstMd = firstEntries.find((e) => !e.isDirectory && e.isMarkdown);
+          if (firstMd) {
+            await openDocument(firstMd.path);
           }
         }
       } catch (err) {
@@ -279,9 +424,9 @@ export const App: React.FC = () => {
   useEffect(() => {
     let mounted = true;
     async function boot() {
-      // Run host SDK init concurrently so standalone/dev browsers never block document loading.
       void initializeHostEnvironment({
         onThemeChange: (nextPolarity) => {
+          if (!mounted) return;
           setThemeId((curr) => {
             const isCurrDark = THEMES.find((t) => t.id === curr)?.dark ?? false;
             if (nextPolarity === 'dark' && !isCurrDark) return 'dark';
@@ -291,7 +436,7 @@ export const App: React.FC = () => {
         },
       }).then((host) => {
         if (!mounted) return;
-        if (!localStorage.getItem('fnos-md:theme')) {
+        if (!hasExplicitSavedThemeRef.current) {
           setThemeId(host.theme === 'dark' ? 'dark' : 'light');
         }
       });
@@ -305,11 +450,13 @@ export const App: React.FC = () => {
       } catch {
         // Handled by API responses
       }
+      if (!mounted) return;
 
       const params = new URLSearchParams(window.location.search);
       const entryPath = params.get('path');
       if (entryPath) {
         await refreshRoots(false);
+        if (!mounted) return;
         await openDocument(entryPath, { entry: true });
       } else {
         await refreshRoots(true);
@@ -321,11 +468,22 @@ export const App: React.FC = () => {
     const unlisten = listenForAuthCallbackMessage((result) => {
       if (result.status === 'success') {
         showToast('授权已更新');
-        void refreshRoots(false);
-        const firstPath = result.path?.[0];
-        if (firstPath && /\.(md|markdown|mdown|mkd|txt)$/i.test(firstPath)) {
-          void openDocument(firstPath, { entry: true });
-        }
+        void (async () => {
+          await refreshRoots(false);
+          const firstPath = result.path?.[0];
+          if (firstPath && /\.(md|markdown|mdown|mkd|mdx|txt)$/i.test(firstPath)) {
+            await openDocument(firstPath, { entry: true });
+          } else if (activePathRef.current) {
+            // Re-render active tab images without wiping dirty unsaved edits
+            setTabs((prev) =>
+              prev.map((t) =>
+                t.doc.path === activePathRef.current
+                  ? { ...t, reloadRev: t.reloadRev + 1 }
+                  : t,
+              ),
+            );
+          }
+        })();
       }
     });
 
@@ -333,7 +491,7 @@ export const App: React.FC = () => {
       mounted = false;
       unlisten();
     };
-  }, []);
+  }, [openDocument, refreshRoots, showToast]);
 
   // Update host window title & dirty exit prompt
   const anyDirty = useMemo(() => tabs.some((t) => t.dirty), [tabs]);
@@ -356,92 +514,148 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [anyDirty]);
 
-  const updateActiveContent = useCallback(
-    (nextFullMarkdown: string) => {
-      if (!activePath) return;
-      setTabs((prev) =>
-        prev.map((tab) =>
-          tab.doc.path === activePath
-            ? { ...tab, content: nextFullMarkdown, dirty: nextFullMarkdown !== tab.doc.content }
-            : tab,
-        ),
-      );
-    },
-    [activePath],
-  );
+  const updateActiveContent = useCallback((nextFullMarkdown: string) => {
+    const currentPath = activePathRef.current;
+    if (!currentPath) return;
+    setTabs((prev) =>
+      prev.map((tab) =>
+        tab.doc.path === currentPath
+          ? {
+              ...tab,
+              content: nextFullMarkdown,
+              dirty: isTabDirty(nextFullMarkdown, tab.encoding, tab.lineEnding, tab.doc),
+            }
+          : tab,
+      ),
+    );
+  }, []);
 
-  const saveActiveTab = useCallback(
-    async (opts?: { forceOverwrite?: boolean; silent?: boolean }) => {
-      if (!activeTab) return;
-      if (!activeTab.doc.permissions.writable) {
+  const saveTab = useCallback(
+    async (targetPath: string, opts?: { forceOverwrite?: boolean; silent?: boolean }) => {
+      const tab = tabsRef.current.find((t) => t.doc.path === targetPath);
+      if (!tab) return;
+      if (!tab.doc.permissions.writable) {
         if (!opts?.silent) showToast('当前文档为只读权限，无法保存');
         return;
       }
 
-      const targetPath = activeTab.doc.path;
+      if (savingPathsRef.current.has(targetPath)) {
+        // Coalesce overlapping saves for the same path instead of firing duplicate stale-SHA PUTs
+        queuedSavePathsRef.current.add(targetPath);
+        return;
+      }
+
+      savingPathsRef.current.add(targetPath);
+      const sentContent = tab.content;
+      const sentEncoding = tab.encoding;
+      const sentLineEnding = tab.lineEnding;
+
       setTabs((prev) =>
         prev.map((t) => (t.doc.path === targetPath ? { ...t, saving: true } : t)),
       );
 
+      let hadConflict = false;
       try {
         const res = await api.saveFile({
           path: targetPath,
-          content: activeTab.content,
-          encoding: activeTab.encoding,
-          lineEnding: activeTab.lineEnding,
-          expectedSha256: activeTab.doc.sha256,
+          content: sentContent,
+          encoding: sentEncoding,
+          lineEnding: sentLineEnding,
+          expectedSha256: tab.doc.sha256,
           forceOverwrite: opts?.forceOverwrite,
         });
 
         setTabs((prev) =>
-          prev.map((t) =>
-            t.doc.path === targetPath
-              ? {
-                  ...t,
-                  saving: false,
-                  dirty: t.content !== activeTab.content,
-                  doc: {
-                    ...t.doc,
-                    content: activeTab.content,
-                    sha256: res.sha256,
-                    byteLength: res.byteLength,
-                    mtimeMs: res.mtimeMs,
-                    encoding: activeTab.encoding,
-                    lineEnding: activeTab.lineEnding,
-                  },
-                }
-              : t,
-          ),
+          prev.map((t) => {
+            if (t.doc.path !== targetPath) return t;
+            const nextDoc: OpenedDocument = {
+              ...t.doc,
+              content: sentContent,
+              sha256: res.sha256,
+              byteLength: res.byteLength,
+              mtimeMs: res.mtimeMs,
+              encoding: sentEncoding,
+              lineEnding: sentLineEnding,
+              hasLossyBytes: false,
+            };
+            return {
+              ...t,
+              saving: false,
+              doc: nextDoc,
+              dirty: isTabDirty(t.content, t.encoding, t.lineEnding, nextDoc),
+            };
+          }),
         );
-        setConflict(null);
+        setConflict((prev) => (prev?.path === targetPath ? null : prev));
         if (!opts?.silent) showToast('已原子保存');
       } catch (err) {
         setTabs((prev) =>
           prev.map((t) => (t.doc.path === targetPath ? { ...t, saving: false } : t)),
         );
         if (err instanceof ApiClientError && err.code === 'FILE_CONFLICT') {
-          setConflict(err.payload as unknown as ConflictPayload);
+          hadConflict = true;
+          queuedSavePathsRef.current.delete(targetPath);
+          setConflict({
+            path: targetPath,
+            payload: err.payload as unknown as ConflictPayload,
+          });
           return;
         }
         showToast(err instanceof Error ? err.message : '保存失败');
+      } finally {
+        savingPathsRef.current.delete(targetPath);
+        if (!hadConflict && queuedSavePathsRef.current.has(targetPath)) {
+          queuedSavePathsRef.current.delete(targetPath);
+          const latest = tabsRef.current.find((t) => t.doc.path === targetPath);
+          if (latest?.dirty) {
+            void saveTab(targetPath, { silent: true });
+          }
+        }
       }
     },
-    [activeTab, showToast],
+    [showToast],
   );
 
-  // Auto-save debounce (2.5s after typing pauses)
+  const saveActiveTab = useCallback(
+    async (opts?: { forceOverwrite?: boolean; silent?: boolean }) => {
+      const currentPath = activePathRef.current;
+      if (!currentPath) return;
+      await saveTab(currentPath, opts);
+    },
+    [saveTab],
+  );
+
+  // Auto-save debounce (2.5s after typing pauses; paused when conflict or lossy decoding warning active)
   useEffect(() => {
-    if (!autoSave || !activeTab || !activeTab.dirty || !activeTab.doc.permissions.writable || conflict) {
+    if (
+      !autoSave ||
+      !activeTab ||
+      !activeTab.dirty ||
+      !activeTab.doc.permissions.writable ||
+      activeTab.doc.hasLossyBytes ||
+      conflict?.path === activeTab.doc.path
+    ) {
       return;
     }
+    const targetPath = activeTab.doc.path;
     if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
     autoSaveTimerRef.current = window.setTimeout(() => {
-      void saveActiveTab({ silent: true });
+      void saveTab(targetPath, { silent: true });
     }, 2500);
     return () => {
       if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
     };
-  }, [autoSave, activeTab?.content, activeTab?.dirty, activeTab?.doc.path, conflict, saveActiveTab]);
+  }, [
+    autoSave,
+    activeTab?.content,
+    activeTab?.encoding,
+    activeTab?.lineEnding,
+    activeTab?.dirty,
+    activeTab?.doc.path,
+    activeTab?.doc.hasLossyBytes,
+    conflict?.path,
+    saveTab,
+  ]);
 
   // Derived Outline & Stats
   const outline = useMemo(
@@ -449,47 +663,52 @@ export const App: React.FC = () => {
     [activeTab?.content, activeIsPlainText],
   );
   const stats = useMemo(
-    () => (activeTab ? computeDocumentStats(activeTab.content) : null),
-    [activeTab?.content],
+    () => (activeTab ? computeDocumentStats(activeTab.content, activeIsPlainText) : null),
+    [activeTab?.content, activeIsPlainText],
   );
 
-  // Global keyboard shortcuts
+  const anyModalOpen = exportOpen || historyOpen || paletteOpen || Boolean(conflict);
+
+  // Global keyboard shortcuts (exact modifiers; paused while modals are open)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (anyModalOpen) return;
       const mod = e.metaKey || e.ctrlKey;
-      if (e.key === 'F11') {
+      const key = e.key.toLowerCase();
+
+      if (e.key === 'F11' && !e.altKey && !mod) {
         e.preventDefault();
         setImmersive((v) => !v);
-      } else if (mod && e.key.toLowerCase() === 's') {
+      } else if (mod && !e.altKey && !e.shiftKey && key === 's') {
         e.preventDefault();
         void saveActiveTab();
-      } else if (mod && e.shiftKey && e.key.toLowerCase() === 'p') {
+      } else if (mod && !e.altKey && e.shiftKey && key === 'p') {
         e.preventDefault();
         setPaletteOpen((v) => !v);
-      } else if (mod && e.key === '/' && !activeIsPlainText) {
+      } else if (mod && !e.altKey && !e.shiftKey && e.key === '/' && !activeIsPlainText) {
         e.preventDefault();
         setViewMode((m) => (m === 'source' ? 'wysiwyg' : 'source'));
-      } else if (mod && e.key === '\\' && !activeIsPlainText) {
+      } else if (mod && !e.altKey && !e.shiftKey && e.key === '\\' && !activeIsPlainText) {
         e.preventDefault();
         setViewMode((m) => (m === 'split' ? 'wysiwyg' : 'split'));
-      } else if (mod && e.key.toLowerCase() === 'j') {
+      } else if (mod && !e.altKey && !e.shiftKey && key === 'j') {
         e.preventDefault();
         setSidebarOpen(true);
         setSidebarTab('outline');
-      } else if (mod && e.shiftKey && e.key.toLowerCase() === 'e') {
+      } else if (mod && !e.altKey && e.shiftKey && key === 'e') {
         e.preventDefault();
         if (activeTab) setExportOpen(true);
-      } else if (mod && e.shiftKey && e.key.toLowerCase() === 'f') {
+      } else if (mod && !e.altKey && e.shiftKey && key === 'f') {
         e.preventDefault();
         setSidebarOpen(true);
         setSidebarTab('search');
-      } else if (e.key === 'Escape' && immersive) {
+      } else if (e.key === 'Escape' && !themeMenuOpen && immersive) {
         setImmersive(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [saveActiveTab, immersive, activeTab, activeIsPlainText]);
+  }, [saveActiveTab, immersive, activeTab, activeIsPlainText, anyModalOpen, themeMenuOpen]);
 
   // File & folder operations
   const handleToggleDir = async (dirPath: string) => {
@@ -504,7 +723,7 @@ export const App: React.FC = () => {
     try {
       const res = await pickUserFolder();
       if (res.openedExternalAuth) {
-        showToast('已在新窗口打开飞牛授权页，完成后可自动刷新或点击刷新按钮');
+        showToast('已在新窗口打开飞牛授权页，完成后将自动刷新');
       } else if (res.paths.length > 0) {
         showToast('目录授权成功');
         await refreshRoots(false);
@@ -528,6 +747,27 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleRemoveRoot = async (root: RootFolderItem) => {
+    if (
+      !window.confirm(
+        `确定取消授权目录「${root.semanticPath}」吗？（不会删除 NAS 上的任何原始文件）`,
+      )
+    ) {
+      return;
+    }
+    try {
+      if (root.scope === 'shared') {
+        await api.removeSharedRoot(root.path);
+      } else {
+        await api.removeUserRoot(root.path);
+      }
+      showToast('已取消目录授权');
+      await refreshRoots(false);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '取消目录授权失败');
+    }
+  };
+
   const handlePickSingleFile = async () => {
     try {
       const res = await pickSingleMarkdownFile();
@@ -541,17 +781,34 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleAuthorizeParentForImage = async (parentDir: string, semantic?: string) => {
+  const handleAuthorizePendingParentDir = async (
+    parentDir: string,
+    semantic?: string,
+    mode: 'image' | 'entry' = 'image',
+  ) => {
     try {
       const res = await authorizeSpecificUserFolder(parentDir);
       if (res.openedExternalAuth) {
-        showToast(`请在新窗口确认授权「${semantic || '父目录'}」，随后刷新即可查看本地图片`);
+        showToast(`请在新窗口确认授权「${semantic || '所在目录'}」，完成后将自动加载`);
       } else if (res.authorized) {
-        showToast('已授权图片所在目录，正在刷新文档');
-        await refreshRoots(false);
-        if (activeTab) {
-          await openDocument(activeTab.doc.path, { encoding: activeTab.encoding });
+        if (mode === 'entry') {
+          showToast('目录已授权，正在自动打开文档…');
+          await refreshRoots(false);
+        } else {
+          showToast('已授权图片所在目录，正在刷新图片');
+          await refreshRoots(false);
+          // Increment reloadRev in-place so unsaved dirty content is never wiped!
+          const currentPath = activePathRef.current;
+          if (currentPath) {
+            setTabs((prev) =>
+              prev.map((t) =>
+                t.doc.path === currentPath ? { ...t, reloadRev: t.reloadRev + 1 } : t,
+              ),
+            );
+          }
         }
+      } else {
+        showToast('未完成目录授权');
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : '目录授权失败');
@@ -559,7 +816,7 @@ export const App: React.FC = () => {
   };
 
   const handleCreateEntry = async (parentDir: string, kind: 'file' | 'directory') => {
-    const label = kind === 'file' ? '新建 Markdown 文件名' : '新建文件夹名称';
+    const label = kind === 'file' ? '新建 Markdown / 纯文本文件名' : '新建文件夹名称';
     const name = window.prompt(label, kind === 'file' ? '未命名笔记.md' : '新文件夹');
     if (!name || !name.trim()) return;
     try {
@@ -567,7 +824,10 @@ export const App: React.FC = () => {
         parentDir,
         name: name.trim(),
         kind,
-        content: kind === 'file' ? `# ${name.trim().replace(/\.[^.]+$/, '')}\n\n` : undefined,
+        content:
+          kind === 'file' && !/\.txt$/i.test(name.trim())
+            ? `# ${name.trim().replace(/\.[^.]+$/, '')}\n\n`
+            : '',
       });
       await loadDirectory(parentDir);
       setExpandedDirs((prev) => ({ ...prev, [parentDir]: true }));
@@ -587,14 +847,65 @@ export const App: React.FC = () => {
       const renamed = await api.renameEntry(entry.path, nextName.trim());
       const parentDir = entry.path.slice(0, entry.path.lastIndexOf('/'));
       if (parentDir) await loadDirectory(parentDir);
+
+      const oldPrefix = `${entry.path}/`;
+      const rewritePrefix = (p: string) =>
+        p === entry.path ? renamed.path : p.startsWith(oldPrefix) ? renamed.path + p.slice(entry.path.length) : p;
+      const rewriteSemantic = (sem: string) =>
+        sem === entry.semanticPath
+          ? renamed.semanticPath
+          : sem.startsWith(`${entry.semanticPath}/`)
+            ? renamed.semanticPath + sem.slice(entry.semanticPath.length)
+            : sem;
+
       setTabs((prev) =>
-        prev.map((t) =>
-          t.doc.path === entry.path
-            ? { ...t, doc: { ...t.doc, path: renamed.path, name: renamed.name, semanticPath: renamed.semanticPath } }
-            : t,
-        ),
+        prev.map((t) => {
+          if (t.doc.path === entry.path) {
+            return {
+              ...t,
+              doc: { ...t.doc, path: renamed.path, name: renamed.name, semanticPath: renamed.semanticPath },
+            };
+          }
+          if (entry.isDirectory && t.doc.path.startsWith(oldPrefix)) {
+            return {
+              ...t,
+              doc: {
+                ...t.doc,
+                path: rewritePrefix(t.doc.path),
+                semanticPath: rewriteSemantic(t.doc.semanticPath),
+              },
+            };
+          }
+          return t;
+        }),
       );
-      if (activePath === entry.path) setActivePath(renamed.path);
+
+      if (activePathRef.current) {
+        const nextActive = rewritePrefix(activePathRef.current);
+        if (nextActive !== activePathRef.current) {
+          setActivePath(nextActive);
+        }
+      }
+
+      if (entry.isDirectory) {
+        setTreeCache((prev) => {
+          const next: Record<string, DirectoryEntry[]> = {};
+          for (const [k, v] of Object.entries(prev)) {
+            if (k !== entry.path && !k.startsWith(oldPrefix)) {
+              next[k] = v;
+            }
+          }
+          return next;
+        });
+        setExpandedDirs((prev) => {
+          const next: Record<string, boolean> = {};
+          for (const [k, v] of Object.entries(prev)) {
+            next[rewritePrefix(k)] = v;
+          }
+          return next;
+        });
+      }
+
       showToast(`已重命名为 ${renamed.name}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : '重命名失败');
@@ -607,13 +918,35 @@ export const App: React.FC = () => {
       await api.deleteEntry(entry.path);
       const parentDir = entry.path.slice(0, entry.path.lastIndexOf('/'));
       if (parentDir) await loadDirectory(parentDir);
-      setTabs((prev) => {
-        const remaining = prev.filter((t) => t.doc.path !== entry.path);
-        if (activePath === entry.path) {
-          setActivePath(remaining[remaining.length - 1]?.doc.path ?? null);
-        }
-        return remaining;
-      });
+
+      const oldPrefix = `${entry.path}/`;
+      const matchesDeleted = (p: string) =>
+        p === entry.path || (entry.isDirectory && p.startsWith(oldPrefix));
+
+      const remaining = tabsRef.current.filter((t) => !matchesDeleted(t.doc.path));
+      setTabs(remaining);
+      if (activePathRef.current && matchesDeleted(activePathRef.current)) {
+        setActivePath(remaining[remaining.length - 1]?.doc.path ?? null);
+      }
+      setConflict((prev) => (prev && matchesDeleted(prev.path) ? null : prev));
+
+      if (entry.isDirectory) {
+        setTreeCache((prev) => {
+          const next: Record<string, DirectoryEntry[]> = {};
+          for (const [k, v] of Object.entries(prev)) {
+            if (!matchesDeleted(k)) next[k] = v;
+          }
+          return next;
+        });
+        setExpandedDirs((prev) => {
+          const next: Record<string, boolean> = {};
+          for (const [k, v] of Object.entries(prev)) {
+            if (!matchesDeleted(k)) next[k] = v;
+          }
+          return next;
+        });
+      }
+
       showToast(`已删除 ${entry.name}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : '删除失败');
@@ -621,30 +954,71 @@ export const App: React.FC = () => {
   };
 
   const handleSearch = async (q: string, opts: { regex: boolean; caseSensitive: boolean }) => {
-    const root = userRoots[0]?.path ?? sharedRoots[0]?.path;
-    if (!root) {
+    const trimmed = q.trim();
+    if (!trimmed) {
+      searchAbortRef.current?.abort();
+      setSearchHits([]);
+      setSearchStats(null);
+      return;
+    }
+
+    const allRoots = [...userRoots, ...sharedRoots];
+    if (allRoots.length === 0) {
       showToast('请先授权至少一个目录再进行全文搜索');
       return;
     }
+
+    searchAbortRef.current?.abort();
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
+    const mySeq = ++searchSeqRef.current;
+
     setSearching(true);
     try {
-      const res = await api.searchWorkspace({ root, q, ...opts });
-      setSearchHits(res.hits);
-      setSearchStats({
-        scannedFiles: res.scannedFiles,
-        skippedFiles: res.skippedFiles,
-        truncated: res.truncated,
-      });
+      const results = await Promise.allSettled(
+        allRoots.map((r) =>
+          api.searchWorkspace({ root: r.path, q: trimmed, ...opts }, controller.signal),
+        ),
+      );
+      if (mySeq !== searchSeqRef.current) return;
+
+      const mergedHits: SearchHit[] = [];
+      let scannedFiles = 0;
+      let skippedFiles = 0;
+      let truncated = false;
+      let firstError: string | null = null;
+
+      for (const r of results) {
+        if (r.status === 'fulfilled') {
+          mergedHits.push(...r.value.hits);
+          scannedFiles += r.value.scannedFiles;
+          skippedFiles += r.value.skippedFiles;
+          if (r.value.truncated) truncated = true;
+        } else if (!firstError) {
+          firstError = r.reason instanceof Error ? r.reason.message : '部分目录搜索失败';
+        }
+      }
+
+      if (mergedHits.length === 0 && scannedFiles === 0 && firstError) {
+        showToast(firstError);
+      }
+
+      setSearchHits(mergedHits);
+      setSearchStats({ scannedFiles, skippedFiles, truncated });
     } catch (err) {
+      if (mySeq !== searchSeqRef.current) return;
       showToast(err instanceof Error ? err.message : '搜索失败');
     } finally {
-      setSearching(false);
+      if (mySeq === searchSeqRef.current) {
+        setSearching(false);
+      }
     }
   };
 
   const handleUploadImage = async (file: File): Promise<string | null> => {
-    if (!activeTab) return null;
-    if (!activeTab.doc.permissions.writable) {
+    const currentTab = tabsRef.current.find((t) => t.doc.path === activePathRef.current);
+    if (!currentTab) return null;
+    if (!currentTab.doc.permissions.writable) {
       showToast('只读文档不支持粘贴图片');
       return null;
     }
@@ -656,7 +1030,7 @@ export const App: React.FC = () => {
         reader.readAsDataURL(file);
       });
       const res = await api.uploadImage({
-        docPath: activeTab.doc.path,
+        docPath: currentTab.doc.path,
         mimeType: file.type,
         base64Data,
         originalName: file.name,
@@ -671,55 +1045,150 @@ export const App: React.FC = () => {
   };
 
   const handleCloseTab = (targetPath: string) => {
-    const tab = tabs.find((t) => t.doc.path === targetPath);
+    const tab = tabsRef.current.find((t) => t.doc.path === targetPath);
     if (tab?.dirty && !window.confirm(`「${tab.doc.name}」有未保存修改，确认关闭？`)) {
       return;
     }
-    const nextTabs = tabs.filter((t) => t.doc.path !== targetPath);
+    const nextTabs = tabsRef.current.filter((t) => t.doc.path !== targetPath);
     setTabs(nextTabs);
-    if (activePath === targetPath) {
+    if (activePathRef.current === targetPath) {
       setActivePath(nextTabs[nextTabs.length - 1]?.doc.path ?? null);
     }
+    setConflict((prev) => (prev?.path === targetPath ? null : prev));
   };
 
-  const paletteCommands = useMemo<PaletteCommand[]>(
-    () => [
-      { id: 'save', category: '文档', label: '立即保存文档', shortcut: 'Ctrl+S', run: () => void saveActiveTab() },
-      { id: 'wysiwyg', category: '视图', label: '切换到所见即所得模式', run: () => setViewMode('wysiwyg') },
-      { id: 'split', category: '视图', label: '切换左右分屏对照（同步滚动）', shortcut: 'Ctrl+\\', run: () => setViewMode((m) => (m === 'split' ? 'wysiwyg' : 'split')) },
-      { id: 'source', category: '视图', label: '切换源码模式 (CodeMirror 6)', shortcut: 'Ctrl+/', run: () => setViewMode((m) => (m === 'source' ? 'wysiwyg' : 'source')) },
-      { id: 'immersive', category: '视图', label: '切换沉浸写作模式', shortcut: 'F11', run: () => setImmersive((v) => !v) },
-      { id: 'focus', category: '写作', label: `${focusMode ? '关闭' : '开启'}专注模式（淡化非当前段）`, run: () => setFocusMode((v) => !v) },
-      { id: 'typewriter', category: '写作', label: `${typewriterMode ? '关闭' : '开启'}打字机模式（光标居中）`, run: () => setTypewriterMode((v) => !v) },
-      { id: 'export', category: '导出', label: '导出文档（PDF / HTML / Word / Markdown）', shortcut: 'Ctrl+Shift+E', run: () => { if (activeTab) setExportOpen(true); } },
-      { id: 'history', category: '保护', label: '打开本地时光机（历史快照与 Diff）', run: () => setHistoryOpen(true) },
-      { id: 'auth-dir', category: '飞牛', label: '授权新的 NAS 笔记目录', run: () => void handleAuthorizeUserFolder() },
-      ...THEMES.map((t) => ({
+  const handleChangeEncoding = (nextEnc: SupportedEncoding) => {
+    if (!activeTab) return;
+    // When hasLossyBytes is true, user is trying to re-read garbled bytes in the right encoding
+    if (activeTab.doc.hasLossyBytes || !activeTab.dirty) {
+      if (activeTab.dirty && !window.confirm(`切换编码以 ${nextEnc.toUpperCase()} 重新读取将放弃当前未保存修改，继续？`)) {
+        return;
+      }
+      void openDocument(activeTab.doc.path, { encoding: nextEnc, forceReload: true });
+      return;
+    }
+    // Cleanly dirty non-lossy document: convert encoding on next save
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.doc.path === activeTab.doc.path
+          ? {
+              ...t,
+              encoding: nextEnc,
+              dirty: isTabDirty(t.content, nextEnc, t.lineEnding, t.doc),
+            }
+          : t,
+      ),
+    );
+    showToast(`保存时将转换为 ${nextEnc.toUpperCase()}`);
+  };
+
+  const paletteCommands = useMemo<PaletteCommand[]>(() => {
+    const cmds: PaletteCommand[] = [];
+    if (activeTab && activeTab.doc.permissions.writable) {
+      cmds.push({
+        id: 'save',
+        category: '文档',
+        label: '立即保存文档',
+        shortcut: 'Ctrl+S',
+        run: () => void saveActiveTab(),
+      });
+    }
+    if (activeTab && !activeIsPlainText && !activeTab.doc.largeFileMode) {
+      cmds.push(
+        {
+          id: 'wysiwyg',
+          category: '视图',
+          label: '切换到所见即所得模式',
+          run: () => setViewMode('wysiwyg'),
+        },
+        {
+          id: 'split',
+          category: '视图',
+          label: '切换左右分屏对照（同步滚动）',
+          shortcut: 'Ctrl+\\',
+          run: () => setViewMode((m) => (m === 'split' ? 'wysiwyg' : 'split')),
+        },
+        {
+          id: 'source',
+          category: '视图',
+          label: '切换源码模式 (CodeMirror 6)',
+          shortcut: 'Ctrl+/',
+          run: () => setViewMode((m) => (m === 'source' ? 'wysiwyg' : 'source')),
+        },
+        {
+          id: 'focus',
+          category: '写作',
+          label: `${focusMode ? '关闭' : '开启'}专注模式（淡化非当前段）`,
+          run: () => setFocusMode((v) => !v),
+        },
+        {
+          id: 'typewriter',
+          category: '写作',
+          label: `${typewriterMode ? '关闭' : '开启'}打字机模式（光标居中）`,
+          run: () => setTypewriterMode((v) => !v),
+        },
+      );
+    }
+    cmds.push({
+      id: 'immersive',
+      category: '视图',
+      label: '切换沉浸写作模式',
+      shortcut: 'F11',
+      run: () => setImmersive((v) => !v),
+    });
+    if (activeTab) {
+      cmds.push(
+        {
+          id: 'export',
+          category: '导出',
+          label: '导出文档（PDF / HTML / Word / 副本）',
+          shortcut: 'Ctrl+Shift+E',
+          run: () => setExportOpen(true),
+        },
+        {
+          id: 'history',
+          category: '保护',
+          label: '打开本地时光机（历史快照与 Diff）',
+          run: () => setHistoryOpen(true),
+        },
+      );
+    }
+    cmds.push({
+      id: 'auth-dir',
+      category: '飞牛',
+      label: '授权新的 NAS 笔记目录',
+      run: () => void handleAuthorizeUserFolder(),
+    });
+    for (const t of THEMES) {
+      cmds.push({
         id: `theme-${t.id}`,
         category: '皮肤',
         label: `切换皮肤：${t.label} (${t.dark ? '暗色' : '浅色'})`,
-        run: () => setThemeId(t.id),
-      })),
-    ],
-    [saveActiveTab, focusMode, typewriterMode, activeTab],
-  );
+        run: () => selectTheme(t.id),
+      });
+    }
+    return cmds;
+  }, [saveActiveTab, focusMode, typewriterMode, activeTab, activeIsPlainText, selectTheme]);
 
-  // Split drag handler
-  const startSplitResize = (e: React.MouseEvent) => {
+  // Split drag handler using Pointer Events + real container width
+  const startSplitResize = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     const startX = e.clientX;
     const startRatio = splitRatio;
-    const containerWidth = window.innerWidth - (sidebarOpen && !immersive ? 270 : 0);
-    const onMove = (ev: MouseEvent) => {
-      const deltaPct = ((ev.clientX - startX) / Math.max(400, containerWidth)) * 100;
+    const containerWidth = Math.max(
+      360,
+      panesRef.current?.clientWidth ?? window.innerWidth - (sidebarOpen && !immersive ? 270 : 0),
+    );
+    const onMove = (ev: PointerEvent) => {
+      const deltaPct = ((ev.clientX - startX) / containerWidth) * 100;
       setSplitRatio(Math.min(72, Math.max(28, startRatio + deltaPct)));
     };
     const onUp = () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
     };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
   };
 
   return (
@@ -744,7 +1213,11 @@ export const App: React.FC = () => {
             <button
               type="button"
               className="fnos-breadcrumb"
-              onClick={() => void openHostFileManager(activeTab.doc.path)}
+              onClick={() => {
+                void openHostFileManager(activeTab.doc.path).then((ok) => {
+                  if (!ok) showToast('独立浏览器窗口无法调用飞牛文件管理器，请在飞牛桌面端打开');
+                });
+              }}
               title="在飞牛文件管理器中定位"
             >
               {activeTab.doc.semanticPath}
@@ -840,7 +1313,7 @@ export const App: React.FC = () => {
                       key={t.id}
                       className={`fnos-theme-swatch ${t.id === themeId ? 'active' : ''}`}
                       onClick={() => {
-                        setThemeId(t.id);
+                        selectTheme(t.id);
                         setThemeMenuOpen(false);
                       }}
                     >
@@ -868,7 +1341,7 @@ export const App: React.FC = () => {
 
           <button
             type="button"
-            className="fnos-icon-btn"
+            className="fnos-icon-btn hide-mobile"
             onClick={() => setPaletteOpen(true)}
             title="命令面板 (Ctrl+Shift+P)"
           >
@@ -877,7 +1350,7 @@ export const App: React.FC = () => {
 
           <button
             type="button"
-            className="fnos-icon-btn"
+            className="fnos-icon-btn hide-mobile"
             onClick={() => setImmersive((v) => !v)}
             title={immersive ? '退出沉浸模式 (Esc / F11)' : '沉浸模式 (F11)'}
           >
@@ -888,6 +1361,13 @@ export const App: React.FC = () => {
 
       {/* Main Body */}
       <div className="fnos-workspace">
+        {!immersive && sidebarOpen && (
+          <div
+            className="fnos-sidebar-backdrop"
+            onClick={() => setSidebarOpen(false)}
+            aria-hidden="true"
+          />
+        )}
         {!immersive && (
           <Sidebar
             open={sidebarOpen}
@@ -909,6 +1389,7 @@ export const App: React.FC = () => {
             onAuthorizeSharedFolder={() => void handleAuthorizeSharedFolder()}
             onPickSingleFile={() => void handlePickSingleFile()}
             onRefreshRoots={() => void refreshRoots(false)}
+            onRemoveRoot={(r) => void handleRemoveRoot(r)}
             onCreateFile={(dir) => void handleCreateEntry(dir, 'file')}
             onCreateFolder={(dir) => void handleCreateEntry(dir, 'directory')}
             onRenameEntry={(entry) => void handleRenameEntry(entry)}
@@ -954,16 +1435,50 @@ export const App: React.FC = () => {
             </div>
           )}
 
+          {/* Pending Unauthorized Entry Banner (auto-opens target file immediately after auth) */}
+          {pendingEntry && !activeTab && (
+            <div className="fnos-welcome">
+              <div className="fnos-welcome-card">
+                <ShieldAlert size={36} />
+                <h2>文件所在目录尚未授权</h2>
+                <p>
+                  文档 <code>{pendingEntry.filePath.split('/').pop() || pendingEntry.filePath}</code>{' '}
+                  所在的目录「{pendingEntry.semanticParentDir || pendingEntry.parentDir || '目标目录'}」尚未授权给应用。授权完成后将自动打开此文件。
+                </p>
+                <div className="fnos-welcome-actions">
+                  {pendingEntry.parentDir && (
+                    <button
+                      type="button"
+                      className="fnos-btn primary"
+                      onClick={() =>
+                        void handleAuthorizePendingParentDir(
+                          pendingEntry.parentDir!,
+                          pendingEntry.semanticParentDir,
+                          'entry',
+                        )
+                      }
+                    >
+                      <FolderOpen size={15} /> 一键授权所在目录并打开
+                    </button>
+                  )}
+                  <button type="button" className="fnos-btn" onClick={handleAuthorizeUserFolder}>
+                    手动选择目录授权
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Editor Surface */}
           {activeTab ? (
             <div className="fnos-editor-stage">
               {activeTab.doc.hasLossyBytes && (
                 <div className="fnos-warning-banner">
-                  检测到该文件按当前编码 ({activeTab.encoding}) 解码时存在无法识别字符，可在右下角切换编码重新读取。
+                  检测到该文件按当前编码 ({activeTab.encoding.toUpperCase()}) 解码存在无法识别字符，已暂停自动保存以防乱码覆盖，请在右下角切换编码重新读取。
                 </div>
               )}
 
-              <div className={`fnos-panes mode-${effectiveViewMode}`}>
+              <div ref={panesRef} className={`fnos-panes mode-${effectiveViewMode}`}>
                 {(effectiveViewMode === 'wysiwyg' || effectiveViewMode === 'split') && (
                   <div
                     className="fnos-pane wysiwyg-pane"
@@ -984,7 +1499,9 @@ export const App: React.FC = () => {
                       externalScrollRatio={syncScroll ? wysiwygScrollRatio : null}
                       headingJump={headingJump}
                       onUploadImage={handleUploadImage}
-                      onRequestAuthorizeParentDir={(p, s) => void handleAuthorizeParentForImage(p, s)}
+                      onRequestAuthorizeParentDir={(p, s) =>
+                        void handleAuthorizePendingParentDir(p, s, 'image')
+                      }
                     />
                   </div>
                 )}
@@ -992,7 +1509,7 @@ export const App: React.FC = () => {
                 {effectiveViewMode === 'split' && (
                   <div
                     className="fnos-split-divider"
-                    onMouseDown={startSplitResize}
+                    onPointerDown={startSplitResize}
                     onDoubleClick={() => setSplitRatio(50)}
                     title="拖动调整分屏比例，双击恢复等宽"
                   />
@@ -1020,25 +1537,32 @@ export const App: React.FC = () => {
                   </div>
                 )}
               </div>
+
+              {/* Printable full-text mirror used exclusively by @media print in source / .txt mode */}
+              {effectiveViewMode === 'source' && (
+                <pre className="fnos-print-source-only">{activeTab.content}</pre>
+              )}
             </div>
           ) : (
-            <div className="fnos-welcome">
-              <div className="fnos-welcome-card">
-                <BookOpen size={36} />
-                <h2>飞牛 Markdown 编辑器（MarkLane）</h2>
-                <p>
-                  纯本地受控读写 · 所见即所得 + CodeMirror 6 双引擎 · 原子保存与时光机快照 · 适配桌面与飞牛手机 App
-                </p>
-                <div className="fnos-welcome-actions">
-                  <button type="button" className="fnos-btn primary" onClick={handleAuthorizeUserFolder}>
-                    <FolderOpen size={15} /> 授权并打开笔记目录
-                  </button>
-                  <button type="button" className="fnos-btn" onClick={handlePickSingleFile}>
-                    直接打开单个 .md 文档
-                  </button>
+            !pendingEntry && (
+              <div className="fnos-welcome">
+                <div className="fnos-welcome-card">
+                  <BookOpen size={36} />
+                  <h2>飞牛 Markdown 编辑器（MarkLane）</h2>
+                  <p>
+                    纯本地受控读写 · 所见即所得 + CodeMirror 6 双引擎 · 原子保存与时光机快照 · 适配桌面与飞牛手机 App
+                  </p>
+                  <div className="fnos-welcome-actions">
+                    <button type="button" className="fnos-btn primary" onClick={handleAuthorizeUserFolder}>
+                      <FolderOpen size={15} /> 授权并打开笔记目录
+                    </button>
+                    <button type="button" className="fnos-btn" onClick={handlePickSingleFile}>
+                      直接打开单个 .md 文档
+                    </button>
+                  </div>
                 </div>
               </div>
-            </div>
+            )
           )}
 
           {/* Status Bar */}
@@ -1048,7 +1572,7 @@ export const App: React.FC = () => {
                 {stats && (
                   <>
                     <span>{stats.words} 字</span>
-                    <span>约 {stats.readingMinutes} 分钟阅读</span>
+                    {stats.readingMinutes > 0 && <span>约 {stats.readingMinutes} 分钟阅读</span>}
                     <span className="hide-mobile">{stats.lines} 行</span>
                   </>
                 )}
@@ -1097,20 +1621,12 @@ export const App: React.FC = () => {
                     <select
                       className="fnos-status-select"
                       value={activeTab.encoding}
-                      onChange={(e) => {
-                        const nextEnc = e.target.value as SupportedEncoding;
-                        if (activeTab.dirty) {
-                          setTabs((prev) =>
-                            prev.map((t) =>
-                              t.doc.path === activeTab.doc.path ? { ...t, encoding: nextEnc } : t,
-                            ),
-                          );
-                          showToast(`保存时将转换为 ${nextEnc}`);
-                        } else {
-                          void openDocument(activeTab.doc.path, { encoding: nextEnc });
-                        }
-                      }}
-                      title="文档编码"
+                      onChange={(e) => handleChangeEncoding(e.target.value as SupportedEncoding)}
+                      title={
+                        activeTab.dirty && !activeTab.doc.hasLossyBytes
+                          ? '切换保存编码（保存时转换）'
+                          : '切换编码重新读取'
+                      }
                     >
                       {ENCODINGS.map((enc) => (
                         <option key={enc} value={enc}>
@@ -1128,7 +1644,11 @@ export const App: React.FC = () => {
                         setTabs((prev) =>
                           prev.map((t) =>
                             t.doc.path === activeTab.doc.path
-                              ? { ...t, lineEnding: nextLe, dirty: true }
+                              ? {
+                                  ...t,
+                                  lineEnding: nextLe,
+                                  dirty: isTabDirty(t.content, t.encoding, nextLe, t.doc),
+                                }
                               : t,
                           ),
                         );
@@ -1150,6 +1670,7 @@ export const App: React.FC = () => {
         open={exportOpen}
         markdown={activeTab?.content ?? ''}
         docTitle={activeTab?.doc.name ?? '未命名'}
+        docPath={activeTab?.doc.path ?? null}
         currentTheme={themeId}
         isPlainText={activeIsPlainText}
         onClose={() => setExportOpen(false)}
@@ -1170,22 +1691,26 @@ export const App: React.FC = () => {
       />
 
       <ConflictModal
-        conflict={conflict}
-        localContent={activeTab?.content ?? ''}
+        conflict={conflict?.payload ?? null}
+        docName={conflictTab?.doc.name}
+        localContent={conflictTab?.content ?? ''}
+        busy={Boolean(conflictTab?.saving)}
         onReloadDisk={() => {
-          if (!activeTab || !conflict) return;
+          if (!conflict) return;
+          const targetPath = conflict.path;
+          const payload = conflict.payload;
           setTabs((prev) =>
             prev.map((t) =>
-              t.doc.path === activeTab.doc.path
+              t.doc.path === targetPath
                 ? {
                     ...t,
-                    content: conflict.diskContent,
+                    content: payload.diskContent,
                     dirty: false,
                     doc: {
                       ...t.doc,
-                      content: conflict.diskContent,
-                      sha256: conflict.diskSha256,
-                      mtimeMs: conflict.diskMtimeMs,
+                      content: payload.diskContent,
+                      sha256: payload.diskSha256,
+                      mtimeMs: payload.diskMtimeMs,
                     },
                     reloadRev: t.reloadRev + 1,
                   }
@@ -1195,7 +1720,9 @@ export const App: React.FC = () => {
           setConflict(null);
           showToast('已加载磁盘最新版本');
         }}
-        onForceOverwrite={() => void saveActiveTab({ forceOverwrite: true })}
+        onForceOverwrite={() => {
+          if (conflict) void saveTab(conflict.path, { forceOverwrite: true });
+        }}
         onClose={() => setConflict(null)}
       />
 

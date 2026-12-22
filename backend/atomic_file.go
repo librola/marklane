@@ -1,16 +1,52 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
+	"syscall"
 )
 
 const (
 	maxOpenFileBytes        = 16 * 1024 * 1024
 	largeFileThresholdBytes = 2 * 1024 * 1024
 )
+
+type pathLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+var (
+	pathLocksMu sync.Mutex
+	pathLocks   = make(map[string]*pathLockEntry)
+)
+
+func lockFilePath(realPath string) func() {
+	pathLocksMu.Lock()
+	entry, ok := pathLocks[realPath]
+	if !ok {
+		entry = &pathLockEntry{}
+		pathLocks[realPath] = entry
+	}
+	entry.refs++
+	pathLocksMu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		pathLocksMu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(pathLocks, realPath)
+		}
+		pathLocksMu.Unlock()
+	}
+}
 
 type ReadDocumentResult struct {
 	DecodedDocument
@@ -19,6 +55,7 @@ type ReadDocumentResult struct {
 }
 
 func readDocumentFile(realPath, explicitEncoding string) (ReadDocumentResult, error) {
+	// Lstat before open to reject symlinks/FIFOs/directories without blocking.
 	st, err := os.Stat(realPath)
 	if err != nil {
 		return ReadDocumentResult{}, newAppError(http.StatusNotFound, "NOT_FOUND", "文件不存在或无法读取", nil)
@@ -34,25 +71,49 @@ func readDocumentFile(realPath, explicitEncoding string) (ReadDocumentResult, er
 			nil,
 		)
 	}
-	raw, err := os.ReadFile(realPath)
+
+	f, err := os.Open(realPath)
+	if err != nil {
+		if os.IsPermission(err) {
+			return ReadDocumentResult{}, newAppError(http.StatusForbidden, "ACL_DENIED", "当前无权读取该文件", nil)
+		}
+		return ReadDocumentResult{}, newAppError(http.StatusInternalServerError, "READ_FAILED", "读取文件失败", nil)
+	}
+	defer f.Close()
+
+	fst, err := f.Stat()
+	if err != nil || !fst.Mode().IsRegular() {
+		return ReadDocumentResult{}, newAppError(http.StatusBadRequest, "INVALID_PATH", "目标不是普通文件", nil)
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxOpenFileBytes+1))
 	if err != nil {
 		return ReadDocumentResult{}, newAppError(http.StatusInternalServerError, "READ_FAILED", "读取文件失败", nil)
 	}
+	if len(raw) > maxOpenFileBytes {
+		return ReadDocumentResult{}, newAppError(
+			http.StatusRequestEntityTooLarge,
+			"FILE_TOO_LARGE",
+			"文件体积超过编辑上限（16 MiB）",
+			nil,
+		)
+	}
+
 	decoded := decodeDocumentBuffer(raw, explicitEncoding)
 	return ReadDocumentResult{
 		DecodedDocument: decoded,
-		MtimeMs:         st.ModTime().UnixMilli(),
+		MtimeMs:         fst.ModTime().UnixMilli(),
 		LargeFileMode:   len(raw) > largeFileThresholdBytes,
 	}, nil
 }
 
 type AtomicSaveOptions struct {
-	RealPath       string
-	Content        string
-	Encoding       string
-	LineEnding     string
-	ExpectedSHA256 string
-	ForceOverwrite bool
+	RealPath         string
+	Content          string
+	Encoding         string
+	LineEnding       string
+	ExpectedSHA256   string
+	ForceOverwrite   bool
+	WithinFolderRoot bool
 }
 
 type AtomicSaveResult struct {
@@ -62,8 +123,33 @@ type AtomicSaveResult struct {
 	PreviousBuffer []byte
 }
 
-// atomicSaveDocumentFile verifies disk hash, writes an adjacent temp file with fsync,
-// re-checks disk hash right before atomic rename to minimize TOCTOU, and replaces the target.
+func syncParentDir(dir string) {
+	if df, err := os.Open(dir); err == nil {
+		_ = df.Sync()
+		_ = df.Close()
+	}
+}
+
+func writeFileInPlace(realPath string, encoded []byte) error {
+	f, err := os.OpenFile(realPath, os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(encoded); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// atomicSaveDocumentFile serializes saves per file path, verifies disk hash,
+// writes a fixed-short adjacent temp file + fsync + atomic rename (with parent dir fsync),
+// and falls back cleanly to in-place write when parent directory is non-writable (single-file mode)
+// or when preserving hardlinks.
 func atomicSaveDocumentFile(opts AtomicSaveOptions) (AtomicSaveResult, error) {
 	encoded, err := encodeDocumentContent(opts.Content, opts.Encoding, opts.LineEnding)
 	if err != nil {
@@ -73,21 +159,38 @@ func atomicSaveDocumentFile(opts AtomicSaveOptions) (AtomicSaveResult, error) {
 		return AtomicSaveResult{}, newAppError(http.StatusRequestEntityTooLarge, "FILE_TOO_LARGE", "保存内容超过 16 MiB 上限", nil)
 	}
 
+	unlock := lockFilePath(opts.RealPath)
+	defer unlock()
+
 	var prevBuf []byte
 	origPerm := os.FileMode(0o644)
+	fileExists := false
+	hasMultipleLinks := false
 
 	if st, lerr := os.Lstat(opts.RealPath); lerr == nil {
+		fileExists = true
 		if st.Mode()&os.ModeSymlink != 0 {
 			return AtomicSaveResult{}, newAppError(http.StatusForbidden, "SYMLINK_BLOCKED", "拒绝直接覆盖符号链接", nil)
 		}
+		if !st.Mode().IsRegular() {
+			return AtomicSaveResult{}, newAppError(http.StatusBadRequest, "INVALID_PATH", "目标不是普通文件", nil)
+		}
+		if !opts.ForceOverwrite && opts.ExpectedSHA256 == "" {
+			return AtomicSaveResult{}, newAppError(http.StatusBadRequest, "INVALID_PARAMS", "保存已有文件必须提供 expectedSha256 校验值", nil)
+		}
 		origPerm = st.Mode().Perm()
+		if sys, ok := st.Sys().(*syscall.Stat_t); ok && sys.Nlink > 1 {
+			hasMultipleLinks = true
+		}
+
 		prevBuf, err = os.ReadFile(opts.RealPath)
 		if err != nil {
 			return AtomicSaveResult{}, newAppError(http.StatusInternalServerError, "READ_FAILED", "读取原文件失败", nil)
 		}
 		diskSHA := sha256Hex(prevBuf)
-		if !opts.ForceOverwrite && opts.ExpectedSHA256 != "" && diskSHA != opts.ExpectedSHA256 {
-			diskDecoded := decodeDocumentBuffer(prevBuf, opts.Encoding)
+		if !opts.ForceOverwrite && diskSHA != opts.ExpectedSHA256 {
+			// Auto-detect original disk encoding so encoding conversions never produce garbled conflict diffs
+			diskDecoded := decodeDocumentBuffer(prevBuf, "")
 			return AtomicSaveResult{}, &FileConflictError{
 				DiskSHA256:  diskSHA,
 				DiskContent: diskDecoded.Content,
@@ -98,43 +201,56 @@ func atomicSaveDocumentFile(opts AtomicSaveOptions) (AtomicSaveResult, error) {
 		return AtomicSaveResult{}, newAppError(http.StatusInternalServerError, "STAT_FAILED", "检查目标文件失败", nil)
 	}
 
+	useInPlace := fileExists && (hasMultipleLinks || !opts.WithinFolderRoot)
 	dir := filepath.Dir(opts.RealPath)
-	base := filepath.Base(opts.RealPath)
-	tempPath := filepath.Join(dir, fmt.Sprintf(".%s.fnos-md-tmp.%s", base, randomHexID(6)))
 
-	f, err := os.OpenFile(tempPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, origPerm)
-	if err != nil {
-		return AtomicSaveResult{}, newAppError(http.StatusInternalServerError, "WRITE_FAILED", "无法创建临时文件", nil)
-	}
-
-	if _, werr := f.Write(encoded); werr != nil {
-		_ = f.Close()
-		_ = os.Remove(tempPath)
-		return AtomicSaveResult{}, newAppError(http.StatusInternalServerError, "WRITE_FAILED", "写入临时文件失败", nil)
-	}
-	if serr := f.Sync(); serr != nil {
-		_ = f.Close()
-		_ = os.Remove(tempPath)
-		return AtomicSaveResult{}, newAppError(http.StatusInternalServerError, "WRITE_FAILED", "同步落盘失败", nil)
-	}
-	if cerr := f.Close(); cerr != nil {
-		_ = os.Remove(tempPath)
-		return AtomicSaveResult{}, newAppError(http.StatusInternalServerError, "WRITE_FAILED", "关闭临时文件失败", nil)
-	}
-
-	// Re-check disk hash right before atomic rename.
-	if !opts.ForceOverwrite && opts.ExpectedSHA256 != "" {
-		if latestStat, lerr := os.Lstat(opts.RealPath); lerr == nil {
-			if latestStat.Mode()&os.ModeSymlink != 0 {
-				_ = os.Remove(tempPath)
-				return AtomicSaveResult{}, newAppError(http.StatusForbidden, "SYMLINK_BLOCKED", "目标路径在写入期间被替换为符号链接", nil)
+	if !useInPlace {
+		// Short fixed temp name (29 bytes) avoids Linux NAME_MAX=255 ENAMETOOLONG on long Chinese filenames
+		tempPath := filepath.Join(dir, fmt.Sprintf(".fnos-md-tmp-%s", randomHexID(8)))
+		f, oerr := os.OpenFile(tempPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, origPerm)
+		if oerr != nil {
+			if fileExists && (os.IsPermission(oerr) || errors.Is(oerr, syscall.EROFS)) {
+				useInPlace = true
+			} else {
+				return AtomicSaveResult{}, newAppError(http.StatusInternalServerError, "WRITE_FAILED", "无法创建临时文件", nil)
 			}
-			latestBuf, rerr := os.ReadFile(opts.RealPath)
-			if rerr == nil {
+		} else {
+			_ = f.Chmod(origPerm) // preserve original mode past process umask
+			if _, werr := f.Write(encoded); werr != nil {
+				_ = f.Close()
+				_ = os.Remove(tempPath)
+				return AtomicSaveResult{}, newAppError(http.StatusInternalServerError, "WRITE_FAILED", "写入临时文件失败", nil)
+			}
+			if serr := f.Sync(); serr != nil {
+				_ = f.Close()
+				_ = os.Remove(tempPath)
+				return AtomicSaveResult{}, newAppError(http.StatusInternalServerError, "WRITE_FAILED", "同步落盘失败", nil)
+			}
+			if cerr := f.Close(); cerr != nil {
+				_ = os.Remove(tempPath)
+				return AtomicSaveResult{}, newAppError(http.StatusInternalServerError, "WRITE_FAILED", "关闭临时文件失败", nil)
+			}
+
+			// Re-check disk hash right before atomic rename
+			if !opts.ForceOverwrite && opts.ExpectedSHA256 != "" && fileExists {
+				latestStat, lerr := os.Lstat(opts.RealPath)
+				if lerr != nil {
+					_ = os.Remove(tempPath)
+					return AtomicSaveResult{}, newAppError(http.StatusConflict, "FILE_CHANGED", "保存期间原文件被外部移除或无法访问", nil)
+				}
+				if latestStat.Mode()&os.ModeSymlink != 0 {
+					_ = os.Remove(tempPath)
+					return AtomicSaveResult{}, newAppError(http.StatusForbidden, "SYMLINK_BLOCKED", "目标路径在写入期间被替换为符号链接", nil)
+				}
+				latestBuf, rerr := os.ReadFile(opts.RealPath)
+				if rerr != nil {
+					_ = os.Remove(tempPath)
+					return AtomicSaveResult{}, newAppError(http.StatusInternalServerError, "READ_FAILED", "保存前复检原文件失败", nil)
+				}
 				latestSHA := sha256Hex(latestBuf)
 				if latestSHA != opts.ExpectedSHA256 {
 					_ = os.Remove(tempPath)
-					diskDecoded := decodeDocumentBuffer(latestBuf, opts.Encoding)
+					diskDecoded := decodeDocumentBuffer(latestBuf, "")
 					return AtomicSaveResult{}, &FileConflictError{
 						DiskSHA256:  latestSHA,
 						DiskContent: diskDecoded.Content,
@@ -142,12 +258,27 @@ func atomicSaveDocumentFile(opts AtomicSaveOptions) (AtomicSaveResult, error) {
 					}
 				}
 			}
+
+			if rerr := os.Rename(tempPath, opts.RealPath); rerr != nil {
+				_ = os.Remove(tempPath)
+				if fileExists && (os.IsPermission(rerr) || errors.Is(rerr, syscall.EROFS)) {
+					useInPlace = true
+				} else {
+					return AtomicSaveResult{}, newAppError(http.StatusInternalServerError, "WRITE_FAILED", "原子替换文件失败", nil)
+				}
+			} else {
+				syncParentDir(dir)
+			}
 		}
 	}
 
-	if err := os.Rename(tempPath, opts.RealPath); err != nil {
-		_ = os.Remove(tempPath)
-		return AtomicSaveResult{}, newAppError(http.StatusInternalServerError, "WRITE_FAILED", "原子替换文件失败", nil)
+	if useInPlace {
+		if err := writeFileInPlace(opts.RealPath, encoded); err != nil {
+			if os.IsPermission(err) {
+				return AtomicSaveResult{}, newAppError(http.StatusForbidden, "ACL_DENIED", "当前无权写入该文件", nil)
+			}
+			return AtomicSaveResult{}, newAppError(http.StatusInternalServerError, "WRITE_FAILED", "写入文件失败", nil)
+		}
 	}
 
 	newStat, _ := os.Stat(opts.RealPath)

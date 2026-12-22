@@ -5,13 +5,16 @@ import (
 	"errors"
 	"io"
 	"log"
+	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 )
 
-const maxJSONBodyBytes = 18 * 1024 * 1024
+// 36 MiB accommodates 16 MiB documents with JSON escaping overhead.
+const maxJSONBodyBytes = 36 * 1024 * 1024
 
 var staticMimeTypes = map[string]string{
 	".html":  "text/html; charset=utf-8",
@@ -40,6 +43,9 @@ type AppServer struct {
 
 func NewAppServer(cfg ServerConfig) *AppServer {
 	wwwAbs, _ := filepath.Abs(cfg.WwwDir)
+	if realWww, err := filepath.EvalSymlinks(wwwAbs); err == nil {
+		wwwAbs = realWww
+	}
 	return &AppServer{
 		cfg:          cfg,
 		prefix:       strings.TrimRight(cfg.GatewayPrefix, "/"),
@@ -50,12 +56,50 @@ func NewAppServer(cfg ServerConfig) *AppServer {
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
-	raw, _ := json.Marshal(payload)
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"code":"INTERNAL_ERROR","message":"JSON 序列化失败"}`))
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	_, _ = w.Write(raw)
+}
+
+func verifyMutationCSRF(r *http.Request) error {
+	// Require application/json Content-Type to block cross-port simple form/text/plain CSRF.
+	ct := r.Header.Get("Content-Type")
+	if ct != "" {
+		mediaType, _, err := mime.ParseMediaType(ct)
+		if err != nil || mediaType != "application/json" {
+			return newAppError(http.StatusUnsupportedMediaType, "INVALID_CONTENT_TYPE", "仅接受 application/json 请求体", nil)
+		}
+	} else if r.ContentLength > 0 {
+		return newAppError(http.StatusUnsupportedMediaType, "INVALID_CONTENT_TYPE", "缺少 application/json Content-Type", nil)
+	}
+
+	// If browser supplied an Origin header, enforce exact host:port match against Host / X-Forwarded-Host.
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && origin != "null" {
+		parsedOrigin, err := url.Parse(origin)
+		if err != nil || parsedOrigin.Host == "" {
+			return newAppError(http.StatusForbidden, "CSRF_BLOCKED", "请求来源 Origin 无效", nil)
+		}
+		expectedHost := r.Header.Get("X-Forwarded-Host")
+		if expectedHost != "" {
+			expectedHost = strings.TrimSpace(strings.Split(expectedHost, ",")[0])
+		}
+		if expectedHost == "" {
+			expectedHost = r.Host
+		}
+		if expectedHost != "" && !strings.EqualFold(parsedOrigin.Host, expectedHost) {
+			return newAppError(http.StatusForbidden, "CSRF_BLOCKED", "跨源写操作已被拒绝", nil)
+		}
+	}
+	return nil
 }
 
 func readJSONBody(r *http.Request, dst any) error {
@@ -140,14 +184,20 @@ func (s *AppServer) writeError(w http.ResponseWriter, err error) {
 	})
 }
 
-func (s *AppServer) serveStatic(relPath string, w http.ResponseWriter) {
+func (s *AppServer) serveStatic(relPath, method string, w http.ResponseWriter) {
 	cleanRel := strings.TrimLeft(relPath, "/")
 	if cleanRel == "" {
 		cleanRel = "index.html"
 	}
-	if strings.Contains(cleanRel, "..") || hasControlOrBackslash(cleanRel) {
+	if hasControlOrBackslash(cleanRel) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"code": "INVALID_PATH", "message": "Invalid asset path"})
 		return
+	}
+	for _, seg := range strings.Split(cleanRel, "/") {
+		if seg == ".." {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"code": "INVALID_PATH", "message": "Invalid asset path"})
+			return
+		}
 	}
 
 	candidate, err := filepath.Abs(filepath.Join(s.wwwAbs, cleanRel))
@@ -169,27 +219,35 @@ func (s *AppServer) serveStatic(relPath string, w http.ResponseWriter) {
 		target = filepath.Join(target, "index.html")
 	}
 
-	data, err := os.ReadFile(target)
+	realTarget, rerr := filepath.EvalSymlinks(target)
+	if rerr != nil || !isPathWithinRoot(realTarget, s.wwwAbs) {
+		writeJSON(w, http.StatusNotFound, map[string]any{"code": "NOT_FOUND", "message": "Static asset not found"})
+		return
+	}
+
+	data, err := os.ReadFile(realTarget)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"code": "NOT_FOUND", "message": "Static asset not found"})
 		return
 	}
 
-	ext := strings.ToLower(filepath.Ext(target))
-	mime := staticMimeTypes[ext]
-	if mime == "" {
-		mime = "application/octet-stream"
+	ext := strings.ToLower(filepath.Ext(realTarget))
+	mimeType := staticMimeTypes[ext]
+	if mimeType == "" {
+		mimeType = "application/octet-stream"
 	}
 	cacheControl := "no-cache"
 	if strings.HasPrefix(cleanRel, "assets/") {
 		cacheControl = "public, max-age=31536000, immutable"
 	}
 
-	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("Cache-Control", cacheControl)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	if method != http.MethodHead {
+		_, _ = w.Write(data)
+	}
 }
 
 func (s *AppServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -208,8 +266,14 @@ func (s *AppServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Reject malformed double-slash paths before routing
+	if strings.Contains(subPath, "//") {
+		writeJSON(w, http.StatusNotFound, map[string]any{"code": "NOT_FOUND", "message": "Invalid route"})
+		return
+	}
+
 	// Lightweight health probe for cmd/main Unix Socket readiness check.
-	if subPath == "/health" && r.Method == http.MethodGet {
+	if subPath == "/health" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		mode := "fnos"
 		if s.cfg.DevMode {
 			mode = "dev"
@@ -228,7 +292,7 @@ func (s *AppServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"code": "METHOD_NOT_ALLOWED", "message": "Method not allowed"})
 			return
 		}
-		s.serveStatic(subPath, w)
+		s.serveStatic(subPath, r.Method, w)
 		return
 	}
 
@@ -238,8 +302,17 @@ func (s *AppServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, err)
 		return
 	}
-	lang := requestLanguage(r)
 
+	// CSRF protection for all mutating API methods.
+	if r.Method == http.MethodPost || r.Method == http.MethodPut ||
+		r.Method == http.MethodDelete || r.Method == http.MethodPatch {
+		if err := verifyMutationCSRF(r); err != nil {
+			s.writeError(w, err)
+			return
+		}
+	}
+
+	lang := requestLanguage(r)
 	if err := s.routeAPI(w, r, subPath, user, lang); err != nil {
 		s.writeError(w, err)
 	}
@@ -268,8 +341,14 @@ func (s *AppServer) routeAPI(
 		return nil
 
 	case subPath == "/api/roots" && r.Method == http.MethodGet:
-		userRoots, sharedRoots, allRoots := s.guard.GetAuthorizedRoots(user.UID)
-		acls, _ := s.cfg.TrimAPI.CheckUserACL(user.UID, allRoots)
+		userRoots, sharedRoots, allRoots, err := s.guard.GetAuthorizedRootsStrict(user.UID)
+		if err != nil {
+			return err
+		}
+		acls, err := s.cfg.TrimAPI.CheckUserACL(user.UID, allRoots)
+		if err != nil {
+			return err
+		}
 		aclMap := make(map[string]AclPermission, len(acls))
 		for _, a := range acls {
 			aclMap[a.Path] = a
@@ -308,10 +387,11 @@ func (s *AppServer) routeAPI(
 		if err := readJSONBody(r, &body); err != nil {
 			return err
 		}
-		if body.Path == "" {
-			return newAppError(http.StatusBadRequest, "INVALID_PARAMS", "缺少目录路径", nil)
+		cleanRoot, err := validateCanonicalPrefix(body.Path, s.cfg.DevStorageRoot)
+		if err != nil {
+			return err
 		}
-		if err := s.cfg.TrimAPI.DelUserAccessibleFolder(user.UID, body.Path); err != nil {
+		if err := s.cfg.TrimAPI.DelUserAccessibleFolder(user.UID, cleanRoot); err != nil {
 			return err
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -327,10 +407,11 @@ func (s *AppServer) routeAPI(
 		if err := readJSONBody(r, &body); err != nil {
 			return err
 		}
-		if body.Path == "" {
-			return newAppError(http.StatusBadRequest, "INVALID_PARAMS", "缺少目录路径", nil)
+		cleanRoot, err := validateCanonicalPrefix(body.Path, s.cfg.DevStorageRoot)
+		if err != nil {
+			return err
 		}
-		if err := s.cfg.TrimAPI.DelSharedAccessibleFolder(body.Path); err != nil {
+		if err := s.cfg.TrimAPI.DelSharedAccessibleFolder(cleanRoot); err != nil {
 			return err
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -354,7 +435,12 @@ func (s *AppServer) routeAPI(
 			return newAppError(http.StatusBadRequest, "UNSUPPORTED_ENCODING", "不支持的编码: "+rawEnc, nil)
 		}
 
-		authRes, err := s.guard.AuthorizeExistingPath(user.UID, rawPath, "read", isEntry)
+		authRes, err := s.guard.AuthorizePathWithOptions(user.UID, rawPath, AuthorizeOptions{
+			RequiredOp:               "read",
+			AllowSingleFileEntry:     isEntry,
+			AllowExistingSingleGrant: true,
+			Language:                 lang,
+		})
 		if err != nil {
 			return err
 		}
@@ -364,9 +450,7 @@ func (s *AppServer) routeAPI(
 		}
 		semMap := convertPathsSafely(s.cfg.TrimAPI, []string{authRes.RealPath}, lang)
 
-		if len(s.historyStore.ListSnapshots(user.UID, authRes.RealPath)) == 0 {
-			_, _ = s.historyStore.RecordSnapshot(user.UID, authRes.RealPath, doc.Content, "initial")
-		}
+		s.historyStore.RecordInitialIfEmpty(user.UID, authRes.RealPath, doc.Content)
 
 		writeJSON(w, http.StatusOK, map[string]any{
 			"path":             authRes.RealPath,
@@ -416,25 +500,33 @@ func (s *AppServer) routeAPI(
 			le = "CRLF"
 		}
 
-		authRes, err := s.guard.AuthorizeExistingPath(user.UID, body.Path, "write", false)
+		authRes, err := s.guard.AuthorizePathWithOptions(user.UID, body.Path, AuthorizeOptions{
+			RequiredOp:               "write",
+			AllowSingleFileEntry:     false,
+			AllowExistingSingleGrant: true,
+			RejectSymlinkLeaf:        true,
+			Language:                 lang,
+		})
 		if err != nil {
 			return err
 		}
 
 		saved, err := atomicSaveDocumentFile(AtomicSaveOptions{
-			RealPath:       authRes.RealPath,
-			Content:        *body.Content,
-			Encoding:       enc,
-			LineEnding:     le,
-			ExpectedSHA256: body.ExpectedSHA256,
-			ForceOverwrite: body.ForceOverwrite,
+			RealPath:         authRes.RealPath,
+			Content:          *body.Content,
+			Encoding:         enc,
+			LineEnding:       le,
+			ExpectedSHA256:   body.ExpectedSHA256,
+			ForceOverwrite:   body.ForceOverwrite,
+			WithinFolderRoot: authRes.WithinFolderRoot,
 		})
 		if err != nil {
 			return err
 		}
 
 		if len(saved.PreviousBuffer) > 0 {
-			prev := decodeDocumentBuffer(saved.PreviousBuffer, enc)
+			// Auto-detect original disk encoding so encoding switches never corrupt snapshots
+			prev := decodeDocumentBuffer(saved.PreviousBuffer, "")
 			if prev.Content != *body.Content {
 				_, _ = s.historyStore.RecordSnapshot(user.UID, authRes.RealPath, prev.Content, "auto")
 			}
@@ -460,6 +552,9 @@ func (s *AppServer) routeAPI(
 		if err := readJSONBody(r, &body); err != nil {
 			return err
 		}
+		if len(body.Content) > maxOpenFileBytes {
+			return newAppError(http.StatusRequestEntityTooLarge, "FILE_TOO_LARGE", "初始内容超过 16 MiB 上限", nil)
+		}
 		safeName, err := validateSafeEntryName(body.Name)
 		if err != nil {
 			return err
@@ -469,7 +564,7 @@ func (s *AppServer) routeAPI(
 			kind = "directory"
 		}
 		finalName := safeName
-		if kind == "file" && filepath.Ext(finalName) == "" {
+		if kind == "file" && !isMarkdownFilename(finalName) {
 			finalName += ".md"
 		}
 
@@ -491,8 +586,9 @@ func (s *AppServer) routeAPI(
 				return newAppError(http.StatusInternalServerError, "WRITE_FAILED", "创建文件失败", nil)
 			}
 			_, werr := f.WriteString(body.Content)
-			_ = f.Close()
-			if werr != nil {
+			cerr := f.Close()
+			if werr != nil || cerr != nil {
+				_ = os.Remove(targetPath)
 				return newAppError(http.StatusInternalServerError, "WRITE_FAILED", "写入新文件失败", nil)
 			}
 		}
@@ -519,9 +615,21 @@ func (s *AppServer) routeAPI(
 		if err != nil {
 			return err
 		}
-		authRes, err := s.guard.AuthorizeExistingPath(user.UID, body.Path, "write", false)
+		authRes, err := s.guard.AuthorizePathWithOptions(user.UID, body.Path, AuthorizeOptions{
+			RequiredOp:               "write",
+			AllowSingleFileEntry:     false,
+			AllowExistingSingleGrant: false,
+			RejectSymlinkLeaf:        true,
+			Language:                 lang,
+		})
 		if err != nil {
 			return err
+		}
+		if authRes.IsRootFolder {
+			return newAppError(http.StatusForbidden, "ROOT_PROTECTED", "不能直接重命名授权根目录", nil)
+		}
+		if !authRes.ACL.Deletable {
+			return newAppError(http.StatusForbidden, "ACL_DENIED", "当前用户无权移动或重命名该条目", nil)
 		}
 		_, targetPath, err := s.guard.AuthorizeNewChildPath(user.UID, filepath.Dir(authRes.RealPath), safeName)
 		if err != nil {
@@ -537,6 +645,9 @@ func (s *AppServer) routeAPI(
 		if err := os.Rename(authRes.RealPath, targetPath); err != nil {
 			return newAppError(http.StatusInternalServerError, "WRITE_FAILED", "重命名失败", nil)
 		}
+		s.guard.RevokeSingleFileGrant(user.UID, authRes.RealPath)
+		s.historyStore.MigrateDocumentPath(user.UID, authRes.RealPath, targetPath)
+
 		semMap := convertPathsSafely(s.cfg.TrimAPI, []string{targetPath}, lang)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":           true,
@@ -553,9 +664,18 @@ func (s *AppServer) routeAPI(
 		if err := readJSONBody(r, &body); err != nil {
 			return err
 		}
-		authRes, err := s.guard.AuthorizeExistingPath(user.UID, body.Path, "delete", false)
+		authRes, err := s.guard.AuthorizePathWithOptions(user.UID, body.Path, AuthorizeOptions{
+			RequiredOp:               "delete",
+			AllowSingleFileEntry:     false,
+			AllowExistingSingleGrant: false,
+			RejectSymlinkLeaf:        true,
+			Language:                 lang,
+		})
 		if err != nil {
 			return err
+		}
+		if authRes.IsRootFolder {
+			return newAppError(http.StatusForbidden, "ROOT_PROTECTED", "不能删除已授权的根目录本身，请在目录管理中取消授权", nil)
 		}
 		st, err := os.Lstat(authRes.RealPath)
 		if err != nil {
@@ -579,6 +699,8 @@ func (s *AppServer) routeAPI(
 			if err := os.Remove(authRes.RealPath); err != nil {
 				return newAppError(http.StatusInternalServerError, "DELETE_FAILED", "删除文件失败", nil)
 			}
+			s.guard.RevokeSingleFileGrant(user.UID, authRes.RealPath)
+			s.historyStore.RemoveDocumentHistory(user.UID, authRes.RealPath)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return nil
@@ -586,6 +708,7 @@ func (s *AppServer) routeAPI(
 	case subPath == "/api/search" && r.Method == http.MethodGet:
 		q := r.URL.Query()
 		result, err := searchWorkspaceFiles(
+			r.Context(),
 			s.guard,
 			s.cfg.TrimAPI,
 			user.UID,
@@ -603,7 +726,12 @@ func (s *AppServer) routeAPI(
 
 	case subPath == "/api/history" && r.Method == http.MethodGet:
 		rawPath := r.URL.Query().Get("path")
-		authRes, err := s.guard.AuthorizeExistingPath(user.UID, rawPath, "read", false)
+		authRes, err := s.guard.AuthorizePathWithOptions(user.UID, rawPath, AuthorizeOptions{
+			RequiredOp:               "read",
+			AllowSingleFileEntry:     false,
+			AllowExistingSingleGrant: true,
+			Language:                 lang,
+		})
 		if err != nil {
 			return err
 		}
@@ -617,7 +745,12 @@ func (s *AppServer) routeAPI(
 	case subPath == "/api/history/content" && r.Method == http.MethodGet:
 		rawPath := r.URL.Query().Get("path")
 		id := r.URL.Query().Get("id")
-		authRes, err := s.guard.AuthorizeExistingPath(user.UID, rawPath, "read", false)
+		authRes, err := s.guard.AuthorizePathWithOptions(user.UID, rawPath, AuthorizeOptions{
+			RequiredOp:               "read",
+			AllowSingleFileEntry:     false,
+			AllowExistingSingleGrant: true,
+			Language:                 lang,
+		})
 		if err != nil {
 			return err
 		}
@@ -644,7 +777,13 @@ func (s *AppServer) routeAPI(
 		if body.Reason == "pre-restore" {
 			reason = "pre-restore"
 		}
-		authRes, err := s.guard.AuthorizeExistingPath(user.UID, body.Path, "read", false)
+		// Require write permission so read-only users cannot fill TRIM_PKGVAR with arbitrary payloads
+		authRes, err := s.guard.AuthorizePathWithOptions(user.UID, body.Path, AuthorizeOptions{
+			RequiredOp:               "write",
+			AllowSingleFileEntry:     false,
+			AllowExistingSingleGrant: true,
+			Language:                 lang,
+		})
 		if err != nil {
 			return err
 		}
@@ -663,7 +802,7 @@ func (s *AppServer) routeAPI(
 			return err
 		}
 		w.Header().Set("Content-Type", img.MimeType)
-		w.Header().Set("Cache-Control", "private, max-age=60")
+		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if img.IsSVG {
 			w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")

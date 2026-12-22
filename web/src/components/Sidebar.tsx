@@ -13,6 +13,7 @@ import {
   Search,
   Trash2,
   Edit3,
+  Unlink,
 } from 'lucide-react';
 import type { DirectoryEntry, RootFolderItem, SearchHit } from '../api/client';
 import type { OutlineItem } from '../editor/markdownCodec';
@@ -39,6 +40,7 @@ export interface SidebarProps {
   onAuthorizeSharedFolder: () => void;
   onPickSingleFile: () => void;
   onRefreshRoots: () => void;
+  onRemoveRoot: (root: RootFolderItem) => void;
   onCreateFile: (parentDir: string) => void;
   onCreateFolder: (parentDir: string) => void;
   onRenameEntry: (entry: DirectoryEntry) => void;
@@ -68,6 +70,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onAuthorizeSharedFolder,
   onPickSingleFile,
   onRefreshRoots,
+  onRemoveRoot,
   onCreateFile,
   onCreateFolder,
   onRenameEntry,
@@ -83,16 +86,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
   if (!open) return null;
 
   const renderEntries = (dirPath: string, depth: number): React.ReactNode => {
-    const entries = treeCache[dirPath] ?? [];
-    if (entries.length === 0) {
+    const cached = treeCache[dirPath];
+    if (cached === undefined) {
       return (
         <div className="fnos-tree-empty" style={{ paddingLeft: 18 + depth * 14 }}>
-          （空目录或无 Markdown 文档）
+          正在读取目录…
+        </div>
+      );
+    }
+    if (cached.length === 0) {
+      return (
+        <div className="fnos-tree-empty" style={{ paddingLeft: 18 + depth * 14 }}>
+          （空目录或无 Markdown / 文本文件）
         </div>
       );
     }
 
-    return entries.map((entry) => {
+    return cached.map((entry) => {
       const isExpanded = Boolean(expandedDirs[entry.path]);
       const isActive = entry.path === activeFilePath;
 
@@ -128,13 +138,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
             <span className="fnos-tree-actions" onClick={(e) => e.stopPropagation()}>
               {entry.isDirectory && entry.writable && (
-                <button
-                  type="button"
-                  title="在此目录新建文档"
-                  onClick={() => onCreateFile(entry.path)}
-                >
-                  <FilePlus size={12} />
-                </button>
+                <>
+                  <button
+                    type="button"
+                    title="在此目录新建文档"
+                    onClick={() => onCreateFile(entry.path)}
+                  >
+                    <FilePlus size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    title="在此目录新建文件夹"
+                    onClick={() => onCreateFolder(entry.path)}
+                  >
+                    <FolderPlus size={12} />
+                  </button>
+                </>
               )}
               {entry.writable && (
                 <button type="button" title="重命名" onClick={() => onRenameEntry(entry)}>
@@ -161,6 +180,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="fnos-root-section-title">{title}</div>
         {roots.map((root) => {
           const isExpanded = Boolean(expandedDirs[root.path]);
+          const canRemove = root.scope === 'user' || isAdmin;
           return (
             <div key={root.path} className="fnos-root-group">
               <div
@@ -180,20 +200,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <Lock size={11} />
                   </span>
                 )}
-                {root.writable && (
-                  <span className="fnos-tree-actions" onClick={(e) => e.stopPropagation()}>
-                    <button type="button" title="新建文档" onClick={() => onCreateFile(root.path)}>
-                      <FilePlus size={12} />
-                    </button>
+                <span className="fnos-tree-actions" onClick={(e) => e.stopPropagation()}>
+                  {root.writable && (
+                    <>
+                      <button
+                        type="button"
+                        title="新建文档"
+                        onClick={() => onCreateFile(root.path)}
+                      >
+                        <FilePlus size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        title="新建文件夹"
+                        onClick={() => onCreateFolder(root.path)}
+                      >
+                        <FolderPlus size={12} />
+                      </button>
+                    </>
+                  )}
+                  {canRemove && (
                     <button
                       type="button"
-                      title="新建文件夹"
-                      onClick={() => onCreateFolder(root.path)}
+                      title="取消此目录授权"
+                      onClick={() => onRemoveRoot(root)}
                     >
-                      <FolderPlus size={12} />
+                      <Unlink size={12} />
                     </button>
-                  </span>
-                )}
+                  )}
+                </span>
               </div>
               {isExpanded && renderEntries(root.path, 1)}
             </div>
@@ -265,8 +300,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <div className="fnos-empty-box">
               <p>尚未授权笔记目录</p>
               <p className="fnos-muted">
-                点击上方「+ 授权目录」选择飞牛 NAS 上的文件夹，或直接从飞牛文件管理器双击任意 .md
-                文档打开。
+                点击上方「+ 授权目录」选择飞牛 NAS 上的文件夹，或直接从飞牛文件管理器双击任意 .md /
+                .txt 文档打开。
               </p>
             </div>
           ) : (
@@ -313,7 +348,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <input
               type="text"
               value={query}
-              placeholder="搜索当前授权目录内全文…"
+              placeholder="搜索全部已授权目录内全文…"
               onChange={(e) => setQuery(e.target.value)}
             />
             <div className="fnos-search-options">

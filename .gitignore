@@ -12,3 +12,4 @@ developer.crt
 fpk/app/www/
 fpk/app/server/
 .local-dev-data/
+fpk/app/.local-dev-data/

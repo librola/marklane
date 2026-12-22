@@ -104,30 +104,91 @@ export class ApiClientError extends Error {
 }
 
 export function getApiBase(): string {
-  if (typeof window !== 'undefined' && window.location.pathname.startsWith(GATEWAY_PREFIX)) {
-    return `${GATEWAY_PREFIX}/api`;
-  }
   return `${GATEWAY_PREFIX}/api`;
 }
 
-async function requestJson<T>(pathWithQuery: string, init?: RequestInit): Promise<T> {
-  const lang = document.documentElement.lang || navigator.language || 'zh-CN';
-  const res = await fetch(`${getApiBase()}${pathWithQuery}`, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Fnos-Language': lang,
-      ...(init?.headers ?? {}),
-    },
-  });
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
-  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+function statusFallbackMessage(status: number): string {
+  if (status === 401) return '登录会话已失效，请重新登录飞牛 NAS';
+  if (status === 403) return '无权访问该路径或操作被拒绝';
+  if (status === 404) return '目标文件或接口不存在';
+  if (status === 502 || status === 503 || status === 504) {
+    return `飞牛应用网关暂时无法连接后端服务 (${status})`;
+  }
+  return `请求失败 (${status})`;
+}
+
+async function requestJson<T>(
+  pathWithQuery: string,
+  init?: RequestInit & { timeoutMs?: number },
+): Promise<T> {
+  const lang = document.documentElement.lang || navigator.language || 'zh-CN';
+  const controller = new AbortController();
+  const timeoutMs = init?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+
+  const onExternalAbort = () => controller.abort();
+  if (init?.signal) {
+    if (init.signal.aborted) {
+      window.clearTimeout(timer);
+      throw new ApiClientError(0, 'ABORTED', '请求已取消');
+    }
+    init.signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const headers: Record<string, string> = {
+    'X-Fnos-Language': lang,
+    ...(init?.headers as Record<string, string> | undefined),
+  };
+  if (init?.body !== undefined && !('Content-Type' in headers)) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(`${getApiBase()}${pathWithQuery}`, {
+      ...init,
+      headers,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (controller.signal.aborted) {
+      throw new ApiClientError(0, 'TIMEOUT_OR_ABORTED', '请求超时或已取消，请稍后重试');
+    }
+    throw new ApiClientError(0, 'NETWORK_ERROR', err instanceof Error ? err.message : '网络连接失败');
+  } finally {
+    window.clearTimeout(timer);
+    init?.signal?.removeEventListener('abort', onExternalAbort);
+  }
+
+  const rawText = await res.text();
+  let data: Record<string, unknown> | null = null;
+  if (rawText.trim()) {
+    try {
+      const parsed: unknown = JSON.parse(rawText);
+      if (parsed && typeof parsed === 'object') {
+        data = parsed as Record<string, unknown>;
+      }
+    } catch {
+      data = null;
+    }
+  }
+
   if (!res.ok) {
     throw new ApiClientError(
       res.status,
-      typeof data.code === 'string' ? data.code : 'REQUEST_FAILED',
-      typeof data.message === 'string' ? data.message : `请求失败 (${res.status})`,
-      data,
+      typeof data?.code === 'string' ? data.code : 'REQUEST_FAILED',
+      typeof data?.message === 'string' ? data.message : statusFallbackMessage(res.status),
+      data ?? {},
+    );
+  }
+
+  if (data === null) {
+    throw new ApiClientError(
+      res.status,
+      'INVALID_RESPONSE',
+      '服务器返回非预期格式（可能需要重新登录飞牛 NAS）',
     );
   }
   return data as T;
@@ -160,11 +221,14 @@ export const api = {
       truncated: boolean;
     }>(`/tree?dir=${encodeURIComponent(dir)}`),
 
-  openFile: (filePath: string, opts?: { encoding?: SupportedEncoding; entry?: boolean }) => {
+  openFile: (
+    filePath: string,
+    opts?: { encoding?: SupportedEncoding; entry?: boolean; signal?: AbortSignal },
+  ) => {
     const params = new URLSearchParams({ path: filePath });
     if (opts?.encoding) params.set('encoding', opts.encoding);
     if (opts?.entry) params.set('entry', '1');
-    return requestJson<OpenedDocument>(`/file?${params.toString()}`);
+    return requestJson<OpenedDocument>(`/file?${params.toString()}`, { signal: opts?.signal });
   },
 
   saveFile: (params: {
@@ -180,6 +244,7 @@ export const api = {
       {
         method: 'PUT',
         body: JSON.stringify(params),
+        timeoutMs: 60_000,
       },
     ),
 
@@ -212,12 +277,15 @@ export const api = {
       body: JSON.stringify({ path: filePath }),
     }),
 
-  searchWorkspace: (params: {
-    root: string;
-    q: string;
-    regex?: boolean;
-    caseSensitive?: boolean;
-  }) => {
+  searchWorkspace: (
+    params: {
+      root: string;
+      q: string;
+      regex?: boolean;
+      caseSensitive?: boolean;
+    },
+    signal?: AbortSignal,
+  ) => {
     const qs = new URLSearchParams({ root: params.root, q: params.q });
     if (params.regex) qs.set('regex', '1');
     if (params.caseSensitive) qs.set('caseSensitive', '1');
@@ -226,7 +294,7 @@ export const api = {
       scannedFiles: number;
       skippedFiles: number;
       truncated: boolean;
-    }>(`/search?${qs.toString()}`);
+    }>(`/search?${qs.toString()}`, { signal, timeoutMs: 45_000 });
   },
 
   listHistory: (filePath: string) =>
@@ -239,7 +307,11 @@ export const api = {
       `/history/content?path=${encodeURIComponent(filePath)}&id=${encodeURIComponent(id)}`,
     ),
 
-  createSnapshot: (filePath: string, content: string, reason: 'manual' | 'pre-restore' = 'manual') =>
+  createSnapshot: (
+    filePath: string,
+    content: string,
+    reason: 'manual' | 'pre-restore' = 'manual',
+  ) =>
     requestJson<{ ok: boolean; snapshot: HistorySnapshotMeta | null }>('/history/snapshot', {
       method: 'POST',
       body: JSON.stringify({ path: filePath, content, reason }),
@@ -260,6 +332,7 @@ export const api = {
     }>('/image/upload', {
       method: 'POST',
       body: JSON.stringify(params),
+      timeoutMs: 60_000,
     }),
 
   buildImageProxyUrl: (docPath: string, src: string): string => {

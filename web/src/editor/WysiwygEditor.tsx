@@ -39,11 +39,6 @@ export interface WysiwygEditorProps {
   onRequestAuthorizeParentDir: (parentDir: string, semanticParentDir?: string) => void;
 }
 
-let muyaPluginsRegistered = false;
-
-// @muyajs/core's I18n.t() falls back to `this.resources.en[key]` without guarding
-// `this.resources.en`, AND `zh.resource` omits image keys like "Click to add an image".
-// Merging en + zh + missing Chinese labels avoids crashes on documents containing images.
 const COMPLETE_ZH_LOCALE = {
   name: 'zh',
   resource: {
@@ -54,9 +49,43 @@ const COMPLETE_ZH_LOCALE = {
   },
 };
 
+function registerMuyaPluginsOnce() {
+  // Always deduplicate against static Muya.plugins (protects against Vite HMR accumulation)
+  const existing = (Muya as unknown as { plugins: Array<{ plugin: { pluginName?: string } }> }).plugins;
+  if (Array.isArray(existing)) {
+    existing.length = 0;
+  }
+
+  Muya.use(EmojiSelector);
+  Muya.use(FootnoteTool);
+  Muya.use(InlineFormatToolbar);
+  Muya.use(ImageToolBar);
+  Muya.use(ImageResizeBar);
+  Muya.use(ImageEditTool);
+  Muya.use(CodeBlockLanguageSelector);
+  Muya.use(LinkTools, {
+    jumpClick: (linkInfo: { href?: string | null } | null) => {
+      const href = linkInfo?.href;
+      if (href && /^https?:\/\//i.test(href)) {
+        void openSafeExternalUrl(href);
+      }
+    },
+  });
+  Muya.use(ParagraphFrontButton);
+  Muya.use(ParagraphFrontMenu);
+  Muya.use(ParagraphQuickInsertMenu);
+  Muya.use(TableColumnToolbar);
+  Muya.use(TableDragBar);
+  Muya.use(TableRowColumMenu);
+  Muya.use(PreviewToolBar);
+}
+
 function resolveLocalImageProxyUrl(rawSrc: string, currentDocPath: string | null): string | null {
   if (!rawSrc || !currentDocPath) return null;
-  const stripped = rawSrc.replace(/^file:\/\//i, '');
+  let stripped = rawSrc.trim().replace(/^file:\/\//i, '');
+  if (stripped.startsWith('<') && stripped.endsWith('>') && stripped.length > 2) {
+    stripped = stripped.slice(1, -1).trim();
+  }
   if (!stripped || /^(?:https?:|data:|blob:|\/app\/fnos-md-editor\/api\/image)/i.test(stripped)) {
     return null;
   }
@@ -85,32 +114,87 @@ function rewriteVNodeImageSrc(node: unknown, currentDocPath: string | null): voi
   }
 }
 
-function registerMuyaPluginsOnce() {
-  if (muyaPluginsRegistered) return;
-  muyaPluginsRegistered = true;
-
-  Muya.use(EmojiSelector);
-  Muya.use(FootnoteTool);
-  Muya.use(InlineFormatToolbar);
-  Muya.use(ImageToolBar);
-  Muya.use(ImageResizeBar);
-  Muya.use(ImageEditTool);
-  Muya.use(CodeBlockLanguageSelector);
-  Muya.use(LinkTools, {
-    jumpClick: (linkInfo: { href?: string | null } | null) => {
-      const href = linkInfo?.href;
-      if (href && /^https?:\/\//i.test(href)) {
-        void openSafeExternalUrl(href);
+function cleanupMuyaUiPlugins(muya: Muya): void {
+  try {
+    muya.ui?.hideAllFloatTools();
+  } catch {
+    // ignore
+  }
+  const plugins = (muya as unknown as {
+    _uiPlugins?: Record<
+      string,
+      {
+        hide?: () => void;
+        destroy?: () => void;
+        floatBox?: HTMLElement | null;
+        _floatBox?: HTMLElement | null;
+        _container?: HTMLElement | null;
+        container?: HTMLElement | null;
+        _ghost?: HTMLElement | null;
+        _shadow?: HTMLElement | null;
       }
-    },
-  });
-  Muya.use(ParagraphFrontButton);
-  Muya.use(ParagraphFrontMenu);
-  Muya.use(ParagraphQuickInsertMenu);
-  Muya.use(TableColumnToolbar);
-  Muya.use(TableDragBar);
-  Muya.use(TableRowColumMenu);
-  Muya.use(PreviewToolBar);
+    >;
+  })._uiPlugins;
+  if (plugins) {
+    for (const plugin of Object.values(plugins)) {
+      if (!plugin) continue;
+      try {
+        plugin.hide?.();
+        plugin.destroy?.();
+      } catch {
+        // ignore plugin cleanup error
+      }
+      for (const node of [
+        plugin.floatBox,
+        plugin._floatBox,
+        plugin._container,
+        plugin.container,
+        plugin._ghost,
+        plugin._shadow,
+      ]) {
+        if (node && node.parentNode) {
+          node.parentNode.removeChild(node);
+        }
+      }
+    }
+  }
+  if (document.body.style.cursor === 'grabbing') {
+    document.body.style.cursor = '';
+  }
+}
+
+function syncReadOnlyDom(root: HTMLElement, editable: boolean): void {
+  root.setAttribute('contenteditable', editable ? 'true' : 'false');
+  if (editable) {
+    root.classList.remove('mu-readonly');
+    root.classList.add('mu-show-quick-insert-hint');
+  } else {
+    root.classList.add('mu-readonly');
+    root.classList.remove('mu-show-quick-insert-hint');
+  }
+  const contentNodes = root.querySelectorAll<HTMLElement>(
+    '.mu-content, [contenteditable="true"], [contenteditable="false"]',
+  );
+  for (const el of contentNodes) {
+    if (el.classList.contains('mu-diagram-preview') || el.classList.contains('mu-math-preview') || el.classList.contains('mu-html-preview')) {
+      continue;
+    }
+    if (el.classList.contains('mu-content')) {
+      el.setAttribute('contenteditable', editable ? 'true' : 'false');
+    }
+  }
+}
+
+function rewriteHtmlPreviewImages(root: HTMLElement, currentDocPath: string | null): void {
+  if (!currentDocPath) return;
+  const imgs = root.querySelectorAll<HTMLImageElement>('.mu-html-preview img');
+  for (const img of imgs) {
+    const raw = img.getAttribute('src') || '';
+    const proxied = resolveLocalImageProxyUrl(raw, currentDocPath);
+    if (proxied && raw !== proxied) {
+      img.setAttribute('src', proxied);
+    }
+  }
 }
 
 interface ImageAuthBanner {
@@ -121,8 +205,9 @@ interface ImageAuthBanner {
 
 /**
  * MarkText-aligned WYSIWYG Markdown editor powered by @muyajs/core.
- * Supports true inline/block syntax expansion ($x$, $$...$$, **bold**, # heading, links,
- * images, tables, footnotes, YAML front matter, Mermaid/Vega/PlantUML diagrams, `/` quick insert).
+ * Fixes upstream i18n crash, float/ResizeObserver leaks, read-only enforcement,
+ * HTML/relative NAS image proxying without per-keystroke GET storms, link navigation,
+ * drag-and-drop image upload, and theme updates without wiping undo history.
  */
 export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
   markdown,
@@ -144,35 +229,40 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
   const muyaRef = useRef<Muya | null>(null);
   const lastSyncedMdRef = useRef<string>(markdown);
   const syncingExternalScrollRef = useRef(false);
+  const lastFloatScrollTopRef = useRef(0);
 
   const docPathRef = useRef<string | null>(docPath);
   const onChangeRef = useRef(onChangeMarkdown);
   const onUploadRef = useRef(onUploadImage);
   const typewriterRef = useRef(typewriterMode);
   const editableRef = useRef(editable);
+  const isDarkRef = useRef(isDark);
 
   docPathRef.current = docPath;
   onChangeRef.current = onChangeMarkdown;
   onUploadRef.current = onUploadImage;
   typewriterRef.current = typewriterMode;
   editableRef.current = editable;
+  isDarkRef.current = isDark;
 
   const [imageAuthBanner, setImageAuthBanner] = useState<ImageAuthBanner | null>(null);
 
-  // Mount / remount Muya ONLY when document identity/reloadRev or theme polarity changes
-  // (never on ordinary Ctrl+S / auto-save so cursor, focus, and undo history stay intact).
+  // Mount / remount Muya ONLY when document identity/reloadRev changes (never on save or theme toggle)
   useEffect(() => {
     const container = hostRef.current;
     if (!container) return;
 
+    let disposed = false;
     registerMuyaPluginsOnce();
     setImageAuthBanner(null);
 
     const mountDiv = document.createElement('div');
     container.replaceChildren(mountDiv);
 
+    const normalizedInitial = markdown.replace(/\r\n/g, '\n');
+
     const muya = new Muya(mountDiv, {
-      markdown,
+      markdown: normalizedInitial,
       math: true,
       footnote: true,
       superSubScript: true,
@@ -182,8 +272,8 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
       autoPairMarkdownSyntax: true,
       autoPairQuote: true,
       focusMode,
-      mermaidTheme: isDark ? 'dark' : 'default',
-      vegaTheme: isDark ? 'dark' : 'latimes',
+      mermaidTheme: isDarkRef.current ? 'dark' : 'default',
+      vegaTheme: isDarkRef.current ? 'dark' : 'latimes',
       spellcheckEnabled: false,
       hideQuickInsertHint: !editableRef.current,
       disableHtml: false,
@@ -200,11 +290,41 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
       }
     };
 
-    // Patch Muya's inlineRenderer BEFORE muya.init() so even the very first render of
-    // relative NAS images loads via /app/fnos-md-editor/api/image instead of file://...
+    // Track already-probed image URLs so we NEVER issue per-keystroke GET storms
+    const probedImages = new Set<string>();
+
+    const probeImageAuthOnce = (proxySrc: string, displayRawSrc: string, ownerDocPath: string) => {
+      const key = `${ownerDocPath}::${proxySrc}`;
+      if (probedImages.has(key)) return;
+      probedImages.add(key);
+
+      // Cheap HEAD first; only fetch JSON details if server returns 403
+      void fetch(proxySrc, { method: 'HEAD' })
+        .then(async (headRes) => {
+          if (disposed || docPathRef.current !== ownerDocPath) return;
+          if (headRes.status === 403) {
+            const getRes = await fetch(proxySrc, { method: 'GET' });
+            if (disposed || docPathRef.current !== ownerDocPath) return;
+            const body = (await getRes.json().catch(() => ({}))) as {
+              code?: string;
+              details?: { parentDir?: string; semanticParentDir?: string };
+            };
+            if (body.code === 'IMAGE_DIR_NOT_AUTHORIZED' && body.details?.parentDir) {
+              setImageAuthBanner({
+                rawSrc: displayRawSrc,
+                parentDir: body.details.parentDir,
+                semanticParentDir: body.details.semanticParentDir,
+              });
+            }
+          }
+        })
+        .catch(() => undefined);
+    };
+
+    // Patch Muya's inlineRenderer BEFORE muya.init() so initial render & re-renders proxy NAS images
     const renderer = (muya.editor?.inlineRenderer as unknown as {
       renderer?: {
-        image?: (...args: unknown[]) => unknown;
+        image?: (ctx: { token?: { attrs?: { src?: string } } }) => unknown;
         referenceImage?: (...args: unknown[]) => unknown;
         loadImageAsync?: (
           imageInfo: { src: string; isUnknownType?: boolean },
@@ -221,25 +341,8 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
         const rawSrc = imageInfo?.src ?? '';
         const currentDocPath = docPathRef.current;
         const proxySrc = resolveLocalImageProxyUrl(rawSrc, currentDocPath);
-        if (proxySrc) {
-          void fetch(proxySrc, { method: 'GET' })
-            .then(async (res) => {
-              if (res.status === 403) {
-                const body = (await res.json().catch(() => ({}))) as {
-                  code?: string;
-                  details?: { parentDir?: string; semanticParentDir?: string };
-                };
-                if (body.code === 'IMAGE_DIR_NOT_AUTHORIZED' && body.details?.parentDir) {
-                  setImageAuthBanner({
-                    rawSrc: rawSrc.replace(/^file:\/\//i, ''),
-                    parentDir: body.details.parentDir,
-                    semanticParentDir: body.details.semanticParentDir,
-                  });
-                }
-              }
-            })
-            .catch(() => undefined);
-
+        if (proxySrc && currentDocPath) {
+          probeImageAuthOnce(proxySrc, rawSrc.replace(/^file:\/\//i, ''), currentDocPath);
           return origLoad({ src: proxySrc, isUnknownType: false }, attrs, className, imageClass);
         }
         return origLoad(imageInfo, attrs, className, imageClass);
@@ -247,12 +350,38 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
 
       if (typeof renderer.image === 'function') {
         const origImage = renderer.image.bind(renderer);
-        renderer.image = (...args: unknown[]) => {
-          const vnodes = origImage(...args);
-          rewriteVNodeImageSrc(vnodes, docPathRef.current);
-          return vnodes;
+        renderer.image = (ctx) => {
+          const origSrc = ctx?.token?.attrs?.src;
+          const currentDocPath = docPathRef.current;
+          // For extensions/syntax Muya's hc() rejects (.avif, .bmp, .ico, #fragment, <...>),
+          // temporarily map to full http(s) proxy URL so hc() accepts it, then restore token.attrs.src
+          let patchedToken = false;
+          if (
+            origSrc &&
+            currentDocPath &&
+            !/^(?:https?:|data:|blob:)/i.test(origSrc.trim()) &&
+            (!/\.(?:jpeg|jpg|png|gif|svg|webp)(?=\?|$)/i.test(origSrc) ||
+              origSrc.includes('#') ||
+              (origSrc.startsWith('<') && origSrc.endsWith('>')))
+          ) {
+            const proxyRel = resolveLocalImageProxyUrl(origSrc, currentDocPath);
+            if (proxyRel && ctx.token?.attrs) {
+              ctx.token.attrs.src = new URL(proxyRel, window.location.origin).href;
+              patchedToken = true;
+            }
+          }
+          try {
+            const vnodes = origImage(ctx);
+            rewriteVNodeImageSrc(vnodes, currentDocPath);
+            return vnodes;
+          } finally {
+            if (patchedToken && ctx?.token?.attrs && origSrc !== undefined) {
+              ctx.token.attrs.src = origSrc;
+            }
+          }
         };
       }
+
       if (typeof renderer.referenceImage === 'function') {
         const origRefImage = renderer.referenceImage.bind(renderer);
         renderer.referenceImage = (...args: unknown[]) => {
@@ -265,15 +394,23 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
 
     muya.init();
     muyaRef.current = muya;
-    lastSyncedMdRef.current = markdown;
+    lastSyncedMdRef.current = normalizedInitial;
 
-    muya.domNode.setAttribute('contenteditable', editableRef.current ? 'true' : 'false');
-    if (!editableRef.current) {
-      muya.domNode.classList.add('mu-readonly');
-    }
+    syncReadOnlyDom(muya.domNode, editableRef.current);
+    rewriteHtmlPreviewImages(muya.domNode, docPathRef.current);
+
+    // Keep inner .mu-content nodes strictly read-only & proxy HTML-block <img> tags on DOM mutations
+    const domObserver = new MutationObserver(() => {
+      if (disposed) return;
+      if (!editableRef.current) {
+        syncReadOnlyDom(muya.domNode, false);
+      }
+      rewriteHtmlPreviewImages(muya.domNode, docPathRef.current);
+    });
+    domObserver.observe(muya.domNode, { childList: true, subtree: true });
 
     const handleJsonChange = () => {
-      if (!editableRef.current) return;
+      if (disposed || !editableRef.current) return;
       const nextMd = muya.getMarkdown();
       if (nextMd !== lastSyncedMdRef.current) {
         lastSyncedMdRef.current = nextMd;
@@ -282,6 +419,11 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
     };
 
     const handleSelectionChange = () => {
+      if (disposed) return;
+      if (!editableRef.current) {
+        muya.ui?.hideAllFloatTools();
+        return;
+      }
       if (typewriterRef.current && scrollRef.current) {
         const sel = window.getSelection();
         if (sel && sel.rangeCount > 0) {
@@ -297,9 +439,61 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
       }
     };
 
-    // Intercept pasted images, upload to NAS <doc>.assets/, and insert at the current cursor block
-    const handlePaste = (event: ClipboardEvent) => {
+    const uploadAndInsertImage = (file: File) => {
       if (!editableRef.current || !onUploadRef.current) return;
+      const uploadDocPath = docPathRef.current;
+      void onUploadRef.current(file).then((relPath) => {
+        if (disposed || !relPath || muyaRef.current !== muya || docPathRef.current !== uploadDocPath) {
+          return;
+        }
+        const safeAlt = (file.name?.replace(/\.[^.]+$/, '') || 'image')
+          .replace(/[\[\]\r\n]/g, '')
+          .trim() || 'image';
+        const imgMd = `![${safeAlt}](${relPath})`;
+
+        const activeBlock = muya.editor?.activeContentBlock as unknown as {
+          blockName?: string;
+          text?: string;
+          getCursor?: () => { start: { offset: number }; end: { offset: number } } | null;
+          setCursor?: (start: number, end: number, needUpdate?: boolean) => void;
+        } | null;
+
+        const isProseBlock =
+          activeBlock &&
+          typeof activeBlock.text === 'string' &&
+          typeof activeBlock.setCursor === 'function' &&
+          activeBlock.blockName !== 'codeblock.content' &&
+          activeBlock.blockName !== 'language-input';
+
+        if (isProseBlock) {
+          const cursor = activeBlock.getCursor?.();
+          const startOff = cursor?.start?.offset ?? activeBlock.text!.length;
+          const endOff = cursor?.end?.offset ?? startOff;
+          activeBlock.text =
+            activeBlock.text!.slice(0, startOff) + imgMd + activeBlock.text!.slice(endOff);
+          const nextPos = startOff + imgMd.length;
+          activeBlock.setCursor!(nextPos, nextPos, true);
+          // Let Muya's rAF json-change commit and emit the updated markdown cleanly
+          return;
+        }
+
+        const current = muya.getMarkdown();
+        const next = current.endsWith('\n')
+          ? `${current}\n${imgMd}\n`
+          : `${current}\n\n${imgMd}\n`;
+        lastSyncedMdRef.current = next;
+        muya.setContent(next, true);
+        onChangeRef.current(next);
+      });
+    };
+
+    const handlePaste = (event: ClipboardEvent) => {
+      if (!editableRef.current) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      if (!onUploadRef.current) return;
       const items = event.clipboardData?.items;
       if (!items) return;
       for (const item of Array.from(items)) {
@@ -308,52 +502,90 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
           if (!file) continue;
           event.preventDefault();
           event.stopPropagation();
-          void onUploadRef.current(file).then((relPath) => {
-            if (!relPath) return;
-            const alt = file.name?.replace(/\.[^.]+$/, '') || 'image';
-            const imgMd = `![${alt}](${relPath})`;
-            const activeBlock = muya.editor?.activeContentBlock as unknown as {
-              text?: string;
-              getCursor?: () => { start: { offset: number }; end: { offset: number } } | null;
-              setCursor?: (start: number, end: number, needUpdate?: boolean) => void;
-            } | null;
-
-            if (activeBlock && typeof activeBlock.text === 'string' && activeBlock.setCursor) {
-              const cursor = activeBlock.getCursor?.();
-              const startOff = cursor?.start?.offset ?? activeBlock.text.length;
-              const endOff = cursor?.end?.offset ?? startOff;
-              activeBlock.text =
-                activeBlock.text.slice(0, startOff) + imgMd + activeBlock.text.slice(endOff);
-              const nextPos = startOff + imgMd.length;
-              activeBlock.setCursor(nextPos, nextPos, true);
-              const nextMd = muya.getMarkdown();
-              lastSyncedMdRef.current = nextMd;
-              onChangeRef.current(nextMd);
-              return;
-            }
-
-            // Fallback: append if no active block is focused
-            const current = muya.getMarkdown();
-            const next = current.endsWith('\n')
-              ? `${current}\n${imgMd}\n`
-              : `${current}\n\n${imgMd}\n`;
-            lastSyncedMdRef.current = next;
-            muya.setContent(next, true);
-            onChangeRef.current(next);
-          });
+          uploadAndInsertImage(file);
           return;
         }
       }
     };
 
-    // Safe Ctrl/Cmd+click or read-only click on external links
-    const handleClick = (event: MouseEvent) => {
+    const handleCut = (event: ClipboardEvent) => {
+      if (!editableRef.current) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+
+    const handleBeforeInput = (event: InputEvent) => {
+      if (!editableRef.current) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+
+    const handleKeyDownCapture = (event: KeyboardEvent) => {
+      if (editableRef.current) return;
+      const mod = event.metaKey || event.ctrlKey;
+      const allowedNav =
+        event.key === 'ArrowUp' ||
+        event.key === 'ArrowDown' ||
+        event.key === 'ArrowLeft' ||
+        event.key === 'ArrowRight' ||
+        event.key === 'PageUp' ||
+        event.key === 'PageDown' ||
+        event.key === 'Home' ||
+        event.key === 'End' ||
+        event.key === 'Escape' ||
+        event.key === 'F11' ||
+        (mod && ['c', 'a', 'f', 'p', 'e', 'j'].includes(event.key.toLowerCase()));
+      if (!allowedNav) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+
+    const handleDragOver = (event: DragEvent) => {
+      if (event.dataTransfer?.types?.includes('Files')) {
+        event.preventDefault();
+      }
+    };
+
+    const handleDrop = (event: DragEvent) => {
+      const files = event.dataTransfer?.files;
+      if (!files || files.length === 0) return;
+      // Always block browser navigating away to display a dropped local file
+      event.preventDefault();
+      event.stopPropagation();
+      if (!editableRef.current || !onUploadRef.current) return;
+      for (const file of Array.from(files)) {
+        if (file.type.startsWith('image/')) {
+          uploadAndInsertImage(file);
+        }
+      }
+    };
+
+    // Capture clicks: block mutating UI controls in read-only mode & support Ctrl/Cmd+click on span.mu-link and <a>
+    const handleClickCapture = (event: MouseEvent) => {
       const target = event.target as HTMLElement | null;
-      const anchor = target?.closest('a');
-      if (anchor && (event.metaKey || event.ctrlKey || !editableRef.current)) {
-        const href = anchor.getAttribute('href');
+      if (!target) return;
+
+      if (!editableRef.current) {
+        if (
+          target.closest(
+            '.mu-task-list-checkbox, .mu-image-icon-close, .mu-image-icon-success, .mu-image-icon-fail',
+          )
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+      }
+
+      const linkEl = target.closest('a, span.mu-link') as (HTMLElement & { href?: string }) | null;
+      if (linkEl && (event.metaKey || event.ctrlKey || !editableRef.current)) {
+        const href = linkEl.getAttribute('href') || linkEl.href || '';
         if (href && /^https?:\/\//i.test(href)) {
           event.preventDefault();
+          event.stopPropagation();
           void openSafeExternalUrl(href);
         }
       }
@@ -362,46 +594,76 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
     muya.on('json-change', handleJsonChange);
     muya.on('selection-change', handleSelectionChange);
     muya.domNode.addEventListener('paste', handlePaste, true);
-    muya.domNode.addEventListener('click', handleClick);
+    muya.domNode.addEventListener('cut', handleCut, true);
+    muya.domNode.addEventListener('beforeinput', handleBeforeInput as EventListener, true);
+    muya.domNode.addEventListener('keydown', handleKeyDownCapture, true);
+    muya.domNode.addEventListener('dragover', handleDragOver, true);
+    muya.domNode.addEventListener('drop', handleDrop, true);
+    muya.domNode.addEventListener('click', handleClickCapture, true);
 
     return () => {
+      disposed = true;
+      domObserver.disconnect();
       muya.off('json-change', handleJsonChange);
       muya.off('selection-change', handleSelectionChange);
       muya.domNode.removeEventListener('paste', handlePaste, true);
-      muya.domNode.removeEventListener('click', handleClick);
+      muya.domNode.removeEventListener('cut', handleCut, true);
+      muya.domNode.removeEventListener('beforeinput', handleBeforeInput as EventListener, true);
+      muya.domNode.removeEventListener('keydown', handleKeyDownCapture, true);
+      muya.domNode.removeEventListener('dragover', handleDragOver, true);
+      muya.domNode.removeEventListener('drop', handleDrop, true);
+      muya.domNode.removeEventListener('click', handleClickCapture, true);
+      cleanupMuyaUiPlugins(muya);
       muya.destroy();
       muyaRef.current = null;
       container.replaceChildren();
     };
-  }, [docKey, isDark]);
+  }, [docKey]);
 
-  // Update editable state dynamically without destroying Muya
+  // Update diagram themes in-place on dark/light switch (preserves undo history, cursor & scroll)
   useEffect(() => {
     const muya = muyaRef.current;
     if (!muya) return;
-    muya.domNode.setAttribute('contenteditable', editable ? 'true' : 'false');
-    if (editable) {
-      muya.domNode.classList.remove('mu-readonly');
-    } else {
-      muya.domNode.classList.add('mu-readonly');
+    muya.options.mermaidTheme = isDark ? 'dark' : 'default';
+    muya.options.vegaTheme = isDark ? 'dark' : 'latimes';
+    const previews = muya.domNode.querySelectorAll<HTMLElement>('.mu-diagram-preview');
+    for (const el of previews) {
+      const block = (el as unknown as { __MUYA_BLOCK__?: { update?: () => void } }).__MUYA_BLOCK__;
+      block?.update?.();
+    }
+  }, [isDark]);
+
+  // Update editable state dynamically across both root and inner .mu-content blocks + body flag
+  useEffect(() => {
+    document.body.dataset.editorReadonly = editable ? 'false' : 'true';
+    const muya = muyaRef.current;
+    if (!muya) return;
+    syncReadOnlyDom(muya.domNode, editable);
+    if (!editable) {
       muya.ui?.hideAllFloatTools();
     }
+    return () => {
+      delete document.body.dataset.editorReadonly;
+    };
   }, [editable]);
 
-  // Update focusMode dynamically
+  // Sync external markdown updates (debounced so split-mode CodeMirror typing never thrashes DOM)
   useEffect(() => {
     const muya = muyaRef.current;
     if (!muya) return;
-    muya.options.focusMode = focusMode;
-  }, [focusMode]);
-
-  // Sync external markdown updates (source-mode edit, Chinese format, Time Machine restore)
-  useEffect(() => {
-    const muya = muyaRef.current;
-    if (!muya) return;
-    if (markdown === lastSyncedMdRef.current) return;
-    lastSyncedMdRef.current = markdown;
-    muya.setContent(markdown, false);
+    const normalized = markdown.replace(/\r\n/g, '\n');
+    if (normalized === lastSyncedMdRef.current) return;
+    const timer = window.setTimeout(() => {
+      if (muyaRef.current !== muya) return;
+      if (normalized === lastSyncedMdRef.current) return;
+      lastSyncedMdRef.current = normalized;
+      muya.setContent(normalized, false);
+      if (!editableRef.current) {
+        syncReadOnlyDom(muya.domNode, false);
+      }
+      rewriteHtmlPreviewImages(muya.domNode, docPathRef.current);
+    }, 150);
+    return () => window.clearTimeout(timer);
   }, [markdown]);
 
   // Sync external scroll ratio (split mode)
@@ -420,10 +682,12 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
     return () => window.clearTimeout(timer);
   }, [externalScrollRatio]);
 
-  // Jump to outline heading (re-triggers even if user clicks the same heading again)
+  // Jump to outline heading (matches Muya ATX + Setext headings, excludes raw HTML headings)
   useEffect(() => {
     if (!headingJump || !scrollRef.current) return;
-    const headings = scrollRef.current.querySelectorAll('h1, h2, h3, h4, h5, h6');
+    const headings = scrollRef.current.querySelectorAll(
+      '.fnos-muya-host .mu-atx-heading, .fnos-muya-host .mu-setext-heading',
+    );
     const target = headings[headingJump.index] as HTMLElement | undefined;
     target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, [headingJump]);
@@ -433,9 +697,15 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
       ref={scrollRef}
       className={`fnos-wysiwyg-scroll ${focusMode ? 'focus-mode' : ''} ${editable ? '' : 'is-readonly'}`}
       onScroll={() => {
-        if (syncingExternalScrollRef.current || !scrollRef.current || !onScrollRatio) return;
+        if (!scrollRef.current) return;
+        const top = scrollRef.current.scrollTop;
+        if (Math.abs(top - lastFloatScrollTopRef.current) > 40) {
+          lastFloatScrollTopRef.current = top;
+          muyaRef.current?.ui?.hideAllFloatTools();
+        }
+        if (syncingExternalScrollRef.current || !onScrollRatio) return;
         const max = scrollRef.current.scrollHeight - scrollRef.current.clientHeight;
-        if (max > 0) onScrollRatio(scrollRef.current.scrollTop / max);
+        if (max > 0) onScrollRatio(top / max);
       }}
     >
       {imageAuthBanner && (

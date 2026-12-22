@@ -132,6 +132,9 @@ func TestServerAndUnixSocketTrimAPIIntegration(t *testing.T) {
 			reader = bytes.NewReader(nil)
 		}
 		req := httptest.NewRequest(method, target, reader)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
 		for k, v := range headers {
 			req.Header.Set(k, v)
 		}
@@ -219,5 +222,75 @@ func TestServerAndUnixSocketTrimAPIIntegration(t *testing.T) {
 	recImgDeny := doReq(http.MethodGet, "/app/fnos-md-editor/api/image?docPath="+url.QueryEscape(singleDoc)+"&src=./pic.png", nil, userHeaders)
 	if recImgDeny.Code != http.StatusForbidden || !strings.Contains(recImgDeny.Body.String(), "IMAGE_DIR_NOT_AUTHORIZED") {
 		t.Fatalf("expected 403 IMAGE_DIR_NOT_AUTHORIZED, got %d: %s", recImgDeny.Code, recImgDeny.Body.String())
+	}
+
+	// 8. C-1: single-file entry MUST NOT grant directory access (/api/tree, /api/file/create, /api/file DELETE)
+	if recDirEntry := doReq(http.MethodGet, "/app/fnos-md-editor/api/file?path="+url.QueryEscape(unauthDir)+"&entry=1", nil, userHeaders); recDirEntry.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for directory entry=1, got %d", recDirEntry.Code)
+	}
+	if recTreeUnauth := doReq(http.MethodGet, "/app/fnos-md-editor/api/tree?dir="+url.QueryEscape(unauthDir), nil, userHeaders); recTreeUnauth.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for /api/tree on unauthDir, got %d", recTreeUnauth.Code)
+	}
+	if recDelSingle := doReq(http.MethodDelete, "/app/fnos-md-editor/api/file", map[string]any{"path": singleDoc}, userHeaders); recDelSingle.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 deleting single-file-only doc, got %d", recDelSingle.Code)
+	}
+
+	// 9. H-7: cross-port simple text/plain CSRF POST must be rejected with 415
+	csrfReq := httptest.NewRequest(http.MethodPost, "/app/fnos-md-editor/api/file/create", strings.NewReader(`{"parentDir":"`+userNotesDir+`","name":"csrf.md"}`))
+	csrfReq.Header.Set("Content-Type", "text/plain")
+	for k, v := range userHeaders {
+		csrfReq.Header.Set(k, v)
+	}
+	csrfRec := httptest.NewRecorder()
+	app.ServeHTTP(csrfRec, csrfReq)
+	if csrfRec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 for text/plain CSRF POST, got %d", csrfRec.Code)
+	}
+
+	// 10. H-1: Deleting authorized root folder itself must be rejected with 403 ROOT_PROTECTED
+	emptyRoot := filepath.Join(tmpRoot, "empty-root")
+	_ = os.MkdirAll(emptyRoot, 0o755)
+	if recDelRoot := doReq(http.MethodDelete, "/app/fnos-md-editor/api/file", map[string]any{"path": userNotesDir}, userHeaders); recDelRoot.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 deleting authorized root folder, got %d", recDelRoot.Code)
+	}
+
+	// 11. H-6: C#笔记.md image upload & read round-trip (percent-encoded # must not truncate)
+	csharpDoc := filepath.Join(userNotesDir, "C#笔记.md")
+	_ = os.WriteFile(csharpDoc, []byte("# C#\n"), 0o644)
+	// Minimal valid 1x1 PNG
+	pngB64 := "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+	recUp := doReq(http.MethodPost, "/app/fnos-md-editor/api/image/upload", map[string]any{
+		"docPath":    csharpDoc,
+		"mimeType":   "image/png",
+		"base64Data": pngB64,
+	}, userHeaders)
+	if recUp.Code != http.StatusCreated {
+		t.Fatalf("expected 201 uploading image for C#笔记.md, got %d: %s", recUp.Code, recUp.Body.String())
+	}
+	var upResp map[string]any
+	_ = json.Unmarshal(recUp.Body.Bytes(), &upResp)
+	relImg := upResp["relativeMarkdownPath"].(string)
+	recImgGet := doReq(http.MethodGet, "/app/fnos-md-editor/api/image?docPath="+url.QueryEscape(csharpDoc)+"&src="+url.QueryEscape(relImg), nil, userHeaders)
+	if recImgGet.Code != http.StatusOK {
+		t.Fatalf("expected 200 loading uploaded C#笔记 image (%s), got %d: %s", relImg, recImgGet.Code, recImgGet.Body.String())
+	}
+
+	// 12. M-4: creating "2026.12.22" auto-appends .md so it remains visible in file tree
+	recCreateDot := doReq(http.MethodPost, "/app/fnos-md-editor/api/file/create", map[string]any{
+		"parentDir": userNotesDir,
+		"name":      "2026.12.22",
+		"kind":      "file",
+		"content":   "# Diary\n",
+	}, userHeaders)
+	if recCreateDot.Code != http.StatusCreated || !strings.Contains(recCreateDot.Body.String(), "2026.12.22.md") {
+		t.Fatalf("expected 2026.12.22.md to be created, got %d: %s", recCreateDot.Code, recCreateDot.Body.String())
+	}
+
+	// 13. H-4: GBK document must be searchable via /api/search
+	gbkBytes, _ := encodeDocumentContent("# 飞牛中文编码搜索测试\n", "gbk", "LF")
+	_ = os.WriteFile(filepath.Join(userNotesDir, "gbk-doc.md"), gbkBytes, 0o644)
+	recGbkSearch := doReq(http.MethodGet, "/app/fnos-md-editor/api/search?root="+url.QueryEscape(userNotesDir)+"&q="+url.QueryEscape("中文编码搜索"), nil, userHeaders)
+	if recGbkSearch.Code != http.StatusOK || !strings.Contains(recGbkSearch.Body.String(), "gbk-doc.md") {
+		t.Fatalf("expected GBK search hit, got %d: %s", recGbkSearch.Code, recGbkSearch.Body.String())
 	}
 }

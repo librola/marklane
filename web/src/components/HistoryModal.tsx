@@ -20,6 +20,8 @@ const REASON_LABEL: Record<HistorySnapshotMeta['reason'], string> = {
   'pre-restore': '恢复前备份',
 };
 
+const MAX_DIFF_CHARS = 180_000;
+
 export const HistoryModal: React.FC<HistoryModalProps> = ({
   open,
   filePath,
@@ -31,8 +33,15 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
 }) => {
   const [snapshots, setSnapshots] = useState<HistorySnapshotMeta[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [selectedContent, setSelectedContent] = useState<string>('');
+  const [loadedSnap, setLoadedSnap] = useState<{
+    id: string;
+    filePath: string;
+    content: string;
+  } | null>(null);
   const [loading, setLoading] = useState(false);
+  const [contentLoading, setContentLoading] = useState(false);
+  const [contentError, setContentError] = useState<string | null>(null);
+  const [restoring, setRestoring] = useState(false);
 
   const loadList = async () => {
     if (!filePath) return;
@@ -44,7 +53,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
         setSelectedId(res.snapshots[0].id);
       } else {
         setSelectedId(null);
-        setSelectedContent('');
+        setLoadedSnap(null);
       }
     } catch {
       onToast('读取本地时光机失败');
@@ -54,6 +63,25 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
   };
 
   useEffect(() => {
+    if (!open) {
+      setLoadedSnap(null);
+      setContentError(null);
+      return;
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  useEffect(() => {
+    setLoadedSnap(null);
+    setContentError(null);
+    setSelectedId(null);
     if (open && filePath) {
       void loadList();
     }
@@ -62,46 +90,70 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
   useEffect(() => {
     if (!open || !filePath || !selectedId) return;
     let active = true;
+    setContentLoading(true);
+    setContentError(null);
     api
       .getHistoryContent(filePath, selectedId)
       .then((res) => {
-        if (active) setSelectedContent(res.content);
+        if (!active) return;
+        setLoadedSnap({ id: selectedId, filePath, content: res.content });
       })
-      .catch(() => {
-        if (active) setSelectedContent('');
+      .catch((err) => {
+        if (!active) return;
+        setLoadedSnap(null);
+        setContentError(err instanceof Error ? err.message : '读取快照正文失败');
+      })
+      .finally(() => {
+        if (active) setContentLoading(false);
       });
     return () => {
       active = false;
     };
   }, [open, filePath, selectedId]);
 
+  const isSelectedLoaded =
+    Boolean(selectedId && filePath && loadedSnap) &&
+    loadedSnap!.id === selectedId &&
+    loadedSnap!.filePath === filePath &&
+    !contentLoading &&
+    !contentError;
+
+  const isDiffTooLarge =
+    isSelectedLoaded && loadedSnap!.content.length + currentContent.length > MAX_DIFF_CHARS;
+
   const diffs = useMemo(() => {
-    if (!selectedId) return [];
+    if (!isSelectedLoaded || isDiffTooLarge || !loadedSnap) return [];
     const dmp = new DiffMatchPatch();
-    const raw = dmp.diff_main(selectedContent, currentContent);
+    const raw = dmp.diff_main(loadedSnap.content, currentContent);
     dmp.diff_cleanupSemantic(raw);
     return raw;
-  }, [selectedId, selectedContent, currentContent]);
+  }, [isSelectedLoaded, isDiffTooLarge, loadedSnap, currentContent]);
 
   if (!open) return null;
 
   const handleManualSnapshot = async () => {
-    if (!filePath) return;
+    if (!filePath || !writable) return;
     try {
       await api.createSnapshot(filePath, currentContent, 'manual');
       onToast('已创建手动历史快照');
       await loadList();
-    } catch {
-      onToast('创建快照失败');
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '创建快照失败');
     }
   };
 
   const handleRestore = async () => {
-    if (!selectedId || !filePath) return;
-    // Safely back up current buffer before restoring older snapshot
-    await api.createSnapshot(filePath, currentContent, 'pre-restore').catch(() => undefined);
-    await onRestore(selectedContent);
-    onClose();
+    if (!isSelectedLoaded || !loadedSnap || !filePath || restoring) return;
+    setRestoring(true);
+    try {
+      await api.createSnapshot(filePath, currentContent, 'pre-restore').catch(() => undefined);
+      await onRestore(loadedSnap.content);
+      onClose();
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : '恢复快照失败');
+    } finally {
+      setRestoring(false);
+    }
   };
 
   return (
@@ -113,9 +165,16 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
             <span>本地时光机（最多保留 100 份历史快照）</span>
           </div>
           <div className="fnos-modal-header-actions">
-            <button type="button" className="fnos-mini-btn" onClick={handleManualSnapshot}>
-              <Save size={13} /> 记录当前快照
-            </button>
+            {writable && (
+              <button
+                type="button"
+                className="fnos-mini-btn"
+                disabled={!filePath}
+                onClick={handleManualSnapshot}
+              >
+                <Save size={13} /> 记录当前快照
+              </button>
+            )}
             <button type="button" className="fnos-icon-btn" onClick={onClose} aria-label="关闭">
               <X size={16} />
             </button>
@@ -160,20 +219,39 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
               <span className="legend-del">红色：历史旧内容</span>
               <span className="legend-ins">绿色：当前新增内容</span>
               {writable && selectedId && (
-                <button type="button" className="fnos-mini-btn primary" onClick={handleRestore}>
-                  <RotateCcw size={13} /> 恢复此快照
+                <button
+                  type="button"
+                  className="fnos-mini-btn primary"
+                  disabled={!isSelectedLoaded || restoring}
+                  onClick={handleRestore}
+                >
+                  <RotateCcw size={13} /> {restoring ? '恢复中…' : '恢复此快照'}
                 </button>
               )}
             </div>
             <pre className="fnos-diff-body">
-              {diffs.map(([op, text], idx) => (
-                <span
-                  key={idx}
-                  className={op === -1 ? 'diff-del' : op === 1 ? 'diff-ins' : 'diff-eq'}
-                >
-                  {text}
-                </span>
-              ))}
+              {contentLoading && <span className="fnos-muted">正在加载快照正文…</span>}
+              {!contentLoading && contentError && (
+                <span className="fnos-muted">加载失败：{contentError}</span>
+              )}
+              {isSelectedLoaded && isDiffTooLarge && loadedSnap && (
+                <>
+                  <div className="fnos-muted" style={{ marginBottom: 8 }}>
+                    （文档体积较大，已跳过逐字差异高亮，直接展示历史快照全文）
+                  </div>
+                  {loadedSnap.content}
+                </>
+              )}
+              {isSelectedLoaded &&
+                !isDiffTooLarge &&
+                diffs.map(([op, text], idx) => (
+                  <span
+                    key={idx}
+                    className={op === -1 ? 'diff-del' : op === 1 ? 'diff-ins' : 'diff-eq'}
+                  >
+                    {text}
+                  </span>
+                ))}
             </pre>
           </div>
         </div>

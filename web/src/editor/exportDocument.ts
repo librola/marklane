@@ -1,5 +1,6 @@
 import MarkdownIt from 'markdown-it';
 import DOMPurify from 'dompurify';
+import { api } from '../api/client';
 import { splitFrontMatter } from './markdownCodec';
 
 export type HtmlExportTheme = 'light' | 'sepia' | 'dark';
@@ -23,51 +24,107 @@ function escapeHtml(raw: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function collectEmbeddedStyleSheets(): string {
+function collectEmbeddedKatexCss(): string {
   const rules: string[] = [];
   for (const sheet of Array.from(document.styleSheets)) {
     try {
       for (const rule of Array.from(sheet.cssRules)) {
         const text = rule.cssText;
+        // Skip @font-face rules with relative app URLs that 404 in offline file:// exports;
+        // keep all KaTeX layout rules so math renders crisply using system math/serif fonts.
+        if (text.startsWith('@font-face')) continue;
         if (text.includes('katex') || text.includes('KaTeX')) {
           rules.push(text);
         }
       }
     } catch {
-      // Skip cross-origin sheets if any.
+      // Skip inaccessible sheets
     }
   }
   return rules.join('\n');
 }
 
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(new Error('读取图片失败'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function inlineLocalImagesInHtml(html: string, docPath: string | null): Promise<string> {
+  if (!docPath || typeof DOMParser === 'undefined') return html;
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const imgs = Array.from(doc.querySelectorAll('img'));
+  await Promise.all(
+    imgs.map(async (img) => {
+      const rawSrc = (img.getAttribute('src') || '').trim().replace(/^file:\/\//i, '');
+      if (!rawSrc || /^(?:https?:|data:|blob:)/i.test(rawSrc)) return;
+      try {
+        const proxyUrl = api.buildImageProxyUrl(docPath, rawSrc);
+        const res = await fetch(proxyUrl);
+        if (!res.ok) return;
+        const blob = await res.blob();
+        if (blob.size <= 5 * 1024 * 1024) {
+          img.setAttribute('src', await blobToDataUrl(blob));
+        }
+      } catch {
+        // Leave original src if image unavailable
+      }
+    }),
+  );
+  return doc.body.innerHTML;
+}
+
+const EXPORT_PURIFY_CONFIG = {
+  ADD_TAGS: ['semantics', 'annotation', 'mrow', 'mi', 'mo', 'mn', 'msup', 'msub', 'mfrac', 'msqrt', 'mover', 'munder', 'mtable', 'mtr', 'mtd', 'mtext'],
+  ADD_ATTR: ['encoding', 'xmlns', 'mathvariant', 'stretchy', 'accent', 'data-align'],
+};
+
 /**
  * Render Markdown to clean, sanitized HTML fragment.
- * Uses @muyajs/core's renderToStaticHTML when available in browser so KaTeX math
- * and GFM tables render accurately; falls back to markdown-it in Node tests.
+ * Strips YAML front matter, enables footnotes & KaTeX math, and preserves MathML <semantics>/<annotation>.
  */
-export async function renderMarkdownToCleanHtml(markdown: string): Promise<string> {
+export async function renderMarkdownToCleanHtml(
+  markdown: string,
+  docPath?: string | null,
+): Promise<string> {
+  const { body } = splitFrontMatter(markdown);
+  let html = '';
   try {
     const { renderToStaticHTML } = await import('@muyajs/core');
-    const rendered = await renderToStaticHTML(markdown);
+    const rendered = await renderToStaticHTML(body, {
+      footnote: true,
+      math: true,
+      superSubScript: true,
+      frontMatter: false,
+    });
     if (rendered && rendered.trim()) {
-      return DOMPurify.sanitize(rendered);
+      html = DOMPurify.sanitize(rendered, EXPORT_PURIFY_CONFIG);
     }
   } catch {
-    // Fall back to markdown-it in non-DOM test environments.
+    // Fall back to markdown-it in non-DOM environments
   }
-  const { body } = splitFrontMatter(markdown);
-  const md = new MarkdownIt({ html: false, linkify: true, breaks: false });
-  return DOMPurify.sanitize(md.render(body));
+  if (!html) {
+    const md = new MarkdownIt({ html: false, linkify: true, breaks: false });
+    html = DOMPurify.sanitize(md.render(body), EXPORT_PURIFY_CONFIG);
+  }
+  if (docPath) {
+    html = await inlineLocalImagesInHtml(html, docPath);
+  }
+  return html;
 }
 
 export async function exportStandaloneHtml(
   markdown: string,
   title: string,
   theme: HtmlExportTheme = 'light',
+  docPath?: string | null,
 ): Promise<void> {
   const cleanTitle = title.replace(/\.[^.]+$/, '') || '未命名文档';
-  const renderedBody = await renderMarkdownToCleanHtml(markdown);
-  const katexCss = typeof document !== 'undefined' ? collectEmbeddedStyleSheets() : '';
+  const renderedBody = await renderMarkdownToCleanHtml(markdown, docPath);
+  const katexCss = typeof document !== 'undefined' ? collectEmbeddedKatexCss() : '';
 
   const palette =
     theme === 'dark'
@@ -187,62 +244,163 @@ export function exportMarkdownFile(
 }
 
 /**
- * Pure client-side Word (.docx) export using lazy-loaded `docx` library.
+ * Pure client-side Word (.docx) export built on markdown-it AST tokens.
+ * Handles headings, nested bullet/ordered lists, task lists, normalized GFM tables with inline
+ * formatting, ExternalHyperlink, code blocks, blockquotes, horizontal rules, images, and empty docs.
  */
 export async function exportWordDocx(markdown: string, title: string): Promise<void> {
   const docx = await import('docx');
   const { body } = splitFrontMatter(markdown);
-  const lines = body.replace(/\r\n/g, '\n').split('\n');
+  const md = new MarkdownIt({ html: false, linkify: true, breaks: false });
+  const tokens = md.parse(body, {});
 
-  const children: Array<InstanceType<typeof docx.Paragraph> | InstanceType<typeof docx.Table>> = [];
-  let i = 0;
+  type InlineChild = InstanceType<typeof docx.TextRun> | InstanceType<typeof docx.ExternalHyperlink>;
 
-  const parseInlineRuns = (text: string): InstanceType<typeof docx.TextRun>[] => {
-    const runs: InstanceType<typeof docx.TextRun>[] = [];
-    const tokenRe = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|~~[^~]+~~|\[([^\]]+)\]\(([^)]+)\))/g;
-    let last = 0;
-    let m: RegExpExecArray | null;
-    while ((m = tokenRe.exec(text)) !== null) {
-      if (m.index > last) {
-        runs.push(new docx.TextRun({ text: text.slice(last, m.index) }));
+  const convertInlineTokens = (
+    inlineTokens: ReturnType<MarkdownIt['parse']>,
+  ): InlineChild[] => {
+    const out: InlineChild[] = [];
+    let bold = false;
+    let italics = false;
+    let strike = false;
+    let linkHref: string | null = null;
+    let linkRuns: InstanceType<typeof docx.TextRun>[] = [];
+
+    const pushRun = (run: InstanceType<typeof docx.TextRun>) => {
+      if (linkHref) {
+        linkRuns.push(run);
+      } else {
+        out.push(run);
       }
-      const token = m[0];
-      if (token.startsWith('**')) {
-        runs.push(new docx.TextRun({ text: token.slice(2, -2), bold: true }));
-      } else if (token.startsWith('*')) {
-        runs.push(new docx.TextRun({ text: token.slice(1, -1), italics: true }));
-      } else if (token.startsWith('`')) {
-        runs.push(new docx.TextRun({ text: token.slice(1, -1), font: 'Consolas' }));
-      } else if (token.startsWith('~~')) {
-        runs.push(new docx.TextRun({ text: token.slice(2, -2), strike: true }));
-      } else if (token.startsWith('[')) {
-        runs.push(
-          new docx.TextRun({
-            text: `${m[2] ?? ''} (${m[3] ?? ''})`,
-            color: '2563EB',
-            underline: {},
-          }),
-        );
+    };
+
+    for (const tok of inlineTokens) {
+      switch (tok.type) {
+        case 'strong_open':
+          bold = true;
+          break;
+        case 'strong_close':
+          bold = false;
+          break;
+        case 'em_open':
+          italics = true;
+          break;
+        case 'em_close':
+          italics = false;
+          break;
+        case 's_open':
+          strike = true;
+          break;
+        case 's_close':
+          strike = false;
+          break;
+        case 'link_open':
+          linkHref = tok.attrGet('href') || '';
+          linkRuns = [];
+          break;
+        case 'link_close': {
+          if (linkHref && /^https?:\/\//i.test(linkHref) && linkRuns.length > 0) {
+            out.push(new docx.ExternalHyperlink({ link: linkHref, children: linkRuns }));
+          } else {
+            out.push(...linkRuns);
+          }
+          linkHref = null;
+          linkRuns = [];
+          break;
+        }
+        case 'code_inline':
+          pushRun(
+            new docx.TextRun({
+              text: tok.content,
+              font: 'Consolas',
+              bold,
+              italics,
+              strike,
+            }),
+          );
+          break;
+        case 'image': {
+          const alt = tok.content || tok.attrGet('alt') || '图片';
+          pushRun(
+            new docx.TextRun({
+              text: `[图片: ${alt}]`,
+              italics: true,
+              color: '64748B',
+            }),
+          );
+          break;
+        }
+        case 'softbreak':
+          pushRun(new docx.TextRun({ text: ' ' }));
+          break;
+        case 'hardbreak':
+          pushRun(new docx.TextRun({ text: '', break: 1 }));
+          break;
+        case 'text':
+        case 'html_inline':
+          pushRun(
+            new docx.TextRun({
+              text: tok.content,
+              bold,
+              italics,
+              strike,
+              ...(linkHref ? { color: '2563EB', underline: {} } : {}),
+            }),
+          );
+          break;
       }
-      last = m.index + token.length;
     }
-    if (last < text.length) {
-      runs.push(new docx.TextRun({ text: text.slice(last) }));
-    }
-    return runs.length > 0 ? runs : [new docx.TextRun({ text: '' })];
+    return out.length > 0 ? out : [new docx.TextRun({ text: '' })];
   };
 
-  while (i < lines.length) {
-    const line = lines[i] ?? '';
+  const children: Array<InstanceType<typeof docx.Paragraph> | InstanceType<typeof docx.Table>> = [];
+  const listStack: Array<{ type: 'bullet' | 'ordered'; counter: number }> = [];
+  let blockquoteDepth = 0;
 
-    if (/^\s*```/.test(line)) {
-      const codeLines: string[] = [];
-      i++;
-      while (i < lines.length && !/^\s*```/.test(lines[i] ?? '')) {
-        codeLines.push(lines[i] ?? '');
-        i++;
-      }
-      i++;
+  const headingLevels = [
+    docx.HeadingLevel.HEADING_1,
+    docx.HeadingLevel.HEADING_2,
+    docx.HeadingLevel.HEADING_3,
+    docx.HeadingLevel.HEADING_4,
+    docx.HeadingLevel.HEADING_5,
+    docx.HeadingLevel.HEADING_6,
+  ];
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i]!;
+
+    if (tok.type === 'blockquote_open') {
+      blockquoteDepth++;
+      continue;
+    }
+    if (tok.type === 'blockquote_close') {
+      blockquoteDepth = Math.max(0, blockquoteDepth - 1);
+      continue;
+    }
+    if (tok.type === 'bullet_list_open') {
+      listStack.push({ type: 'bullet', counter: 0 });
+      continue;
+    }
+    if (tok.type === 'ordered_list_open') {
+      const start = Number(tok.attrGet('start') || 1) - 1;
+      listStack.push({ type: 'ordered', counter: Number.isFinite(start) ? start : 0 });
+      continue;
+    }
+    if (tok.type === 'bullet_list_close' || tok.type === 'ordered_list_close') {
+      listStack.pop();
+      continue;
+    }
+    if (tok.type === 'hr') {
+      children.push(
+        new docx.Paragraph({
+          border: { bottom: { color: 'D1D5DB', size: 6, style: docx.BorderStyle.SINGLE } },
+          spacing: { before: 120, after: 120 },
+        }),
+      );
+      continue;
+    }
+    if (tok.type === 'fence' || tok.type === 'code_block') {
+      const codeLines = tok.content.replace(/\n$/, '').split('\n');
       children.push(
         new docx.Paragraph({
           shading: { fill: 'F3F4F6' },
@@ -260,107 +418,114 @@ export async function exportWordDocx(markdown: string, title: string): Promise<v
       );
       continue;
     }
-
-    if (
-      line.trim().startsWith('|') &&
-      i + 1 < lines.length &&
-      /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1] ?? '')
-    ) {
-      const splitRow = (r: string) =>
-        r
-          .trim()
-          .replace(/^\|/, '')
-          .replace(/\|$/, '')
-          .split('|')
-          .map((c) => c.trim());
-      const rows: string[][] = [splitRow(line)];
-      i += 2;
-      while (i < lines.length && (lines[i] ?? '').trim().startsWith('|')) {
-        rows.push(splitRow(lines[i] ?? ''));
-        i++;
-      }
-      children.push(
-        new docx.Table({
-          width: { size: 100, type: docx.WidthType.PERCENTAGE },
-          rows: rows.map(
-            (cells, rowIdx) =>
-              new docx.TableRow({
-                children: cells.map(
-                  (cell) =>
-                    new docx.TableCell({
-                      shading: rowIdx === 0 ? { fill: 'F1F5F9' } : undefined,
-                      children: [
-                        new docx.Paragraph({
-                          children: [new docx.TextRun({ text: cell, bold: rowIdx === 0 })],
-                        }),
-                      ],
-                    }),
-                ),
-              }),
-          ),
-        }),
-      );
-      continue;
-    }
-
-    const headingMatch = /^(#{1,6})\s+(.+)$/.exec(line);
-    if (headingMatch) {
-      const lvl = headingMatch[1]!.length;
-      const headingMap = [
-        docx.HeadingLevel.HEADING_1,
-        docx.HeadingLevel.HEADING_2,
-        docx.HeadingLevel.HEADING_3,
-        docx.HeadingLevel.HEADING_4,
-        docx.HeadingLevel.HEADING_5,
-        docx.HeadingLevel.HEADING_6,
-      ];
+    if (tok.type === 'heading_open') {
+      const lvl = Math.min(6, Math.max(1, Number(tok.tag.slice(1)) || 1));
+      const inlineTok = tokens[i + 1];
+      const runs = inlineTok?.children ? convertInlineTokens(inlineTok.children) : [new docx.TextRun({ text: '' })];
       children.push(
         new docx.Paragraph({
-          heading: headingMap[lvl - 1],
-          children: parseInlineRuns(headingMatch[2]!),
+          heading: headingLevels[lvl - 1],
+          children: runs,
           spacing: { before: 220, after: 100 },
         }),
       );
-      i++;
+      i += 2; // skip inline + heading_close
       continue;
     }
+    if (tok.type === 'paragraph_open') {
+      const inlineTok = tokens[i + 1];
+      const runs = inlineTok?.children ? convertInlineTokens(inlineTok.children) : [new docx.TextRun({ text: '' })];
+      const listTop = listStack[listStack.length - 1];
+      const indentLevel = Math.max(0, listStack.length - 1);
 
-    if (/^>\s?/.test(line)) {
-      children.push(
-        new docx.Paragraph({
-          indent: { left: 420 },
-          shading: { fill: 'F8FAFC' },
-          children: parseInlineRuns(line.replace(/^>\s?/, '')),
-          spacing: { before: 80, after: 80 },
-        }),
-      );
-      i++;
+      if (listTop?.type === 'bullet') {
+        children.push(
+          new docx.Paragraph({
+            bullet: { level: Math.min(8, indentLevel) },
+            children: runs,
+            spacing: { after: 60 },
+          }),
+        );
+      } else if (listTop?.type === 'ordered') {
+        listTop.counter += 1;
+        children.push(
+          new docx.Paragraph({
+            indent: { left: 360 * (indentLevel + 1) },
+            children: [new docx.TextRun({ text: `${listTop.counter}. `, bold: true }), ...runs],
+            spacing: { after: 60 },
+          }),
+        );
+      } else if (blockquoteDepth > 0) {
+        children.push(
+          new docx.Paragraph({
+            indent: { left: 420 * blockquoteDepth },
+            shading: { fill: 'F8FAFC' },
+            children: runs,
+            spacing: { before: 60, after: 80 },
+          }),
+        );
+      } else {
+        children.push(
+          new docx.Paragraph({
+            children: runs,
+            spacing: { after: 120 },
+          }),
+        );
+      }
+      i += 2; // skip inline + paragraph_close
       continue;
     }
-
-    if (/^\s*[-*+]\s+/.test(line)) {
-      children.push(
-        new docx.Paragraph({
-          bullet: { level: 0 },
-          children: parseInlineRuns(line.replace(/^\s*[-*+]\s+/, '')),
-        }),
-      );
-      i++;
+    if (tok.type === 'table_open') {
+      const rows: Array<{ isHeader: boolean; cells: InlineChild[][] }> = [];
+      let inHeader = false;
+      let currentRow: InlineChild[][] = [];
+      for (i = i + 1; i < tokens.length; i++) {
+        const t = tokens[i]!;
+        if (t.type === 'table_close') break;
+        if (t.type === 'thead_open') inHeader = true;
+        else if (t.type === 'thead_close') inHeader = false;
+        else if (t.type === 'tr_open') currentRow = [];
+        else if (t.type === 'tr_close') {
+          rows.push({ isHeader: inHeader, cells: currentRow });
+        } else if (t.type === 'th_open' || t.type === 'td_open') {
+          const cellInline = tokens[i + 1];
+          const cellRuns = cellInline?.children
+            ? convertInlineTokens(cellInline.children)
+            : [new docx.TextRun({ text: '' })];
+          currentRow.push(cellRuns);
+          i += 2;
+        }
+      }
+      const maxCols = rows.reduce((m, r) => Math.max(m, r.cells.length), 0);
+      if (rows.length > 0 && maxCols > 0) {
+        children.push(
+          new docx.Table({
+            width: { size: 100, type: docx.WidthType.PERCENTAGE },
+            rows: rows.map((row) => {
+              const padded = [...row.cells];
+              while (padded.length < maxCols) {
+                padded.push([new docx.TextRun({ text: '' })]);
+              }
+              return new docx.TableRow({
+                children: padded.slice(0, maxCols).map(
+                  (cellRuns) =>
+                    new docx.TableCell({
+                      shading: row.isHeader ? { fill: 'F1F5F9' } : undefined,
+                      children: [new docx.Paragraph({ children: cellRuns })],
+                    }),
+                ),
+              });
+            }),
+          }),
+        );
+      }
       continue;
     }
+  }
 
-    if (!line.trim()) {
-      i++;
-      continue;
-    }
-
-    children.push(
-      new docx.Paragraph({
-        children: parseInlineRuns(line),
-        spacing: { after: 120 },
-      }),
-    );
-    i++;
+  // Word requires at least one paragraph inside a section
+  if (children.length === 0) {
+    children.push(new docx.Paragraph({ children: [new docx.TextRun({ text: '' })] }));
   }
 
   const doc = new docx.Document({

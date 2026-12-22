@@ -62,6 +62,36 @@ func applyLineEnding(text, lineEnding string) string {
 	return lf
 }
 
+// detectBOMlessUTF16 inspects leading bytes for alternating NUL byte patterns typical of
+// BOM-less UTF-16LE/BE ASCII text so it is not misclassified as UTF-8 (0x00 is valid UTF-8).
+func detectBOMlessUTF16(buf []byte) string {
+	sampleLen := len(buf)
+	if sampleLen > 512 {
+		sampleLen = 512
+	}
+	sampleLen -= sampleLen % 2
+	if sampleLen < 4 {
+		return ""
+	}
+	var evenNul, oddNul int
+	for i := 0; i < sampleLen; i += 2 {
+		if buf[i] == 0 {
+			evenNul++
+		}
+		if buf[i+1] == 0 {
+			oddNul++
+		}
+	}
+	pairs := sampleLen / 2
+	if oddNul*4 >= pairs*3 && evenNul*10 < pairs {
+		return "utf-16le"
+	}
+	if evenNul*4 >= pairs*3 && oddNul*10 < pairs {
+		return "utf-16be"
+	}
+	return ""
+}
+
 func detectEncoding(buf []byte) string {
 	if len(buf) >= 3 && buf[0] == 0xEF && buf[1] == 0xBB && buf[2] == 0xBF {
 		return "utf-8-bom"
@@ -71,6 +101,9 @@ func detectEncoding(buf []byte) string {
 	}
 	if len(buf) >= 2 && buf[0] == 0xFE && buf[1] == 0xFF {
 		return "utf-16be"
+	}
+	if utf16Guess := detectBOMlessUTF16(buf); utf16Guess != "" {
+		return utf16Guess
 	}
 	if utf8.Valid(buf) {
 		return "utf-8"
@@ -115,29 +148,32 @@ func decodeDocumentBuffer(buf []byte, explicitEncoding string) DecodedDocument {
 	}
 
 	var rawText string
+	var hasLossy bool
 	switch enc {
 	case "utf-8-bom":
 		slice := buf
 		if len(slice) >= 3 && slice[0] == 0xEF && slice[1] == 0xBB && slice[2] == 0xBF {
 			slice = slice[3:]
 		}
-		rawText = string(slice)
+		hasLossy = !utf8.Valid(slice)
+		rawText = strings.ToValidUTF8(string(slice), "\uFFFD")
 	case "utf-8":
-		rawText = string(buf)
+		hasLossy = !utf8.Valid(buf)
+		rawText = strings.ToValidUTF8(string(buf), "\uFFFD")
 	case "utf-16le":
 		slice := buf
 		if len(slice) >= 2 && slice[0] == 0xFF && slice[1] == 0xFE {
 			slice = slice[2:]
 		}
-		rawText = decodeWithEncoding(slice, textEncodingByName(enc))
+		rawText, hasLossy = decodeWithEncoding(slice, textEncodingByName(enc))
 	case "utf-16be":
 		slice := buf
 		if len(slice) >= 2 && slice[0] == 0xFE && slice[1] == 0xFF {
 			slice = slice[2:]
 		}
-		rawText = decodeWithEncoding(slice, textEncodingByName(enc))
+		rawText, hasLossy = decodeWithEncoding(slice, textEncodingByName(enc))
 	default:
-		rawText = decodeWithEncoding(buf, textEncodingByName(enc))
+		rawText, hasLossy = decodeWithEncoding(buf, textEncodingByName(enc))
 	}
 
 	lineEnding := detectLineEnding(rawText)
@@ -148,20 +184,21 @@ func decodeDocumentBuffer(buf []byte, explicitEncoding string) DecodedDocument {
 		LineEnding:    lineEnding,
 		ByteLength:    len(buf),
 		SHA256:        sha256Hex(buf),
-		HasLossyBytes: strings.ContainsRune(normalized, '\uFFFD'),
+		HasLossyBytes: hasLossy,
 	}
 }
 
-func decodeWithEncoding(buf []byte, enc encoding.Encoding) string {
+func decodeWithEncoding(buf []byte, enc encoding.Encoding) (string, bool) {
 	if enc == nil {
-		return string(buf)
+		return strings.ToValidUTF8(string(buf), "\uFFFD"), !utf8.Valid(buf)
 	}
 	reader := transform.NewReader(bytes.NewReader(buf), enc.NewDecoder())
 	decoded, err := io.ReadAll(reader)
 	if err != nil {
-		return string(buf)
+		return strings.ToValidUTF8(string(buf), "\uFFFD"), true
 	}
-	return string(decoded)
+	text := string(decoded)
+	return text, strings.ContainsRune(text, '\uFFFD')
 }
 
 // encodeDocumentContent encodes text while preserving BOM and line endings,
@@ -202,7 +239,7 @@ func encodeDocumentContent(content, encName, lineEnding string) ([]byte, error) 
 				map[string]any{"encoding": encName},
 			)
 		}
-		roundTrip := decodeWithEncoding(encoded, enc)
+		roundTrip, _ := decodeWithEncoding(encoded, enc)
 		if roundTrip != withLE {
 			return nil, newAppError(
 				http.StatusUnprocessableEntity,

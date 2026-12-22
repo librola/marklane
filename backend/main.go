@@ -103,7 +103,7 @@ func resolveWwwDir(appDest string) string {
 	if exe, err := os.Executable(); err == nil {
 		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "..", "www"))
 	}
-	candidates = append(candidates, filepath.Join("fpk", "app", "www"))
+	candidates = append(candidates, filepath.Join("fpk", "app", "www"), filepath.Join("..", "fpk", "app", "www"))
 	for _, c := range candidates {
 		if st, err := os.Stat(c); err == nil && st.IsDir() {
 			return c
@@ -178,6 +178,9 @@ func main() {
 	httpServer := &http.Server{
 		Handler:           app,
 		ReadHeaderTimeout: 15 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      120 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	socketPath := *socketFlag
@@ -193,7 +196,9 @@ func main() {
 		if err != nil {
 			log.Fatalf("[fnos-md-editor] failed listening on unix socket %s: %v", socketPath, err)
 		}
-		_ = os.Chmod(socketPath, 0o666)
+		if cerr := os.Chmod(socketPath, 0o666); cerr != nil {
+			log.Printf("[fnos-md-editor] warning: chmod 0666 %s failed: %v", socketPath, cerr)
+		}
 		log.Printf("[fnos-md-editor] listening on unix socket %s", socketPath)
 	} else {
 		port := *portFlag
@@ -210,11 +215,13 @@ func main() {
 
 	stopCh := make(chan os.Signal, 1)
 	signal.Notify(stopCh, syscall.SIGINT, syscall.SIGTERM)
+	shutdownDone := make(chan struct{})
 
 	go func() {
+		defer close(shutdownDone)
 		sig := <-stopCh
 		log.Printf("[fnos-md-editor] received %v, shutting down...", sig)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = httpServer.Shutdown(ctx)
 		if socketPath != "" && *portFlag == 0 {
@@ -225,4 +232,5 @@ func main() {
 	if err := httpServer.Serve(ln); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("[fnos-md-editor] server error: %v", err)
 	}
+	<-shutdownDone
 }
