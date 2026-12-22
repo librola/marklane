@@ -33,9 +33,12 @@ function fixMuyaBundlePlugin(): Plugin {
   };
 }
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   root: path.resolve(__dirname, 'web'),
-  base: './',
+  // Critical for fnOS Unified Gateway: ui/config url is "/app/fnos-md-editor" (no trailing slash)
+  // and file-manager launches "/app/fnos-md-editor?path=...". Relative "./" would resolve to
+  // "/app/assets/..." (404 white screen); absolute gateway prefix works in all entry URLs.
+  base: command === 'build' ? '/app/fnos-md-editor/' : '/',
   plugins: [fixMuyaBundlePlugin(), react()],
   server: {
     host: '127.0.0.1',
@@ -77,4 +80,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

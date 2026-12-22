@@ -68,9 +68,22 @@ try {
   const health = await waitForSocket(socketPath);
   if (!JSON.parse(health.body).ok) throw new Error('Health payload not ok');
 
-  const indexRes = await unixGet(socketPath, '/app/fnos-md-editor/');
+  const indexRes = await unixGet(socketPath, '/app/fnos-md-editor');
   if (indexRes.status !== 200 || !indexRes.body.includes('<!doctype html>')) {
-    throw new Error(`Unexpected index.html response: ${indexRes.status}`);
+    throw new Error(`Unexpected no-slash index.html response: ${indexRes.status}`);
+  }
+  const assetRefs = [...indexRes.body.matchAll(/(?:src|href)="([^"]+)"/g)].map((m) => m[1]);
+  if (assetRefs.length === 0) {
+    throw new Error('index.html has no asset references');
+  }
+  for (const ref of assetRefs) {
+    if (!ref.startsWith('/app/fnos-md-editor/assets/')) {
+      throw new Error(`Asset ref must use absolute gateway prefix to avoid no-slash 404: ${ref}`);
+    }
+    const assetRes = await unixGet(socketPath, ref);
+    if (assetRes.status !== 200) {
+      throw new Error(`Asset ${ref} returned HTTP ${assetRes.status}`);
+    }
   }
 
   const cbRes = await unixGet(socketPath, '/app/fnos-md-editor/callback.html');
