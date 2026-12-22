@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Command, X } from 'lucide-react';
 
 export interface PaletteCommand {
@@ -18,6 +18,7 @@ export interface CommandPaletteProps {
 export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, commands, onClose }) => {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -50,6 +51,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, commands, 
     setActiveIndex(0);
   }, [query]);
 
+  useEffect(() => {
+    if (!open || !listRef.current) return;
+    const selectedEl = listRef.current.querySelector<HTMLElement>('.fnos-palette-item.selected');
+    selectedEl?.scrollIntoView({ block: 'nearest' });
+  }, [open, activeIndex]);
+
   if (!open) return null;
 
   const safeIndex = Math.min(activeIndex, Math.max(0, filtered.length - 1));
@@ -66,6 +73,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, commands, 
             placeholder="输入命令或快捷键（如 分屏、专注、沉浸、导出、主题）…"
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'Escape') {
                 e.stopPropagation();
                 onClose();
@@ -88,7 +96,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({ open, commands, 
             <X size={15} />
           </button>
         </div>
-        <div className="fnos-palette-list">
+        <div className="fnos-palette-list" ref={listRef}>
           {filtered.map((cmd, idx) => (
             <button
               type="button"

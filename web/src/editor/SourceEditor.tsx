@@ -37,8 +37,11 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
   const cmModulesRef = useRef<{
     cmView: typeof import('@codemirror/view');
     cmState: typeof import('@codemirror/state');
+    cmLang: typeof import('@codemirror/language');
     themeComp: Compartment;
     editableComp: Compartment;
+    highlightComp: Compartment;
+    darkHighlightStyle: import('@codemirror/language').HighlightStyle;
   } | null>(null);
 
   const latestValueRef = useRef<string>(value);
@@ -97,19 +100,37 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
 
     async function mount() {
       if (!hostRef.current) return;
-      const [cmView, cmState, cmCmds, cmSearch, cmLang, cmMd] = await Promise.all([
+      const [cmView, cmState, cmCmds, cmSearch, cmLang, cmMd, lezerHighlight] = await Promise.all([
         import('@codemirror/view'),
         import('@codemirror/state'),
         import('@codemirror/commands'),
         import('@codemirror/search'),
         import('@codemirror/language'),
         import('@codemirror/lang-markdown'),
+        import('@lezer/highlight'),
       ]);
 
       if (destroyed || !hostRef.current) return;
 
       const themeComp = new cmState.Compartment();
       const editableComp = new cmState.Compartment();
+      const highlightComp = new cmState.Compartment();
+
+      const t = lezerHighlight.tags;
+      const darkHighlightStyle = cmLang.HighlightStyle.define([
+        { tag: t.heading, color: '#93c5fd', fontWeight: '700' },
+        { tag: [t.strong], color: '#f3f4f6', fontWeight: '700' },
+        { tag: [t.emphasis], color: '#e5e7eb', fontStyle: 'italic' },
+        { tag: [t.link, t.url], color: '#60a5fa', textDecoration: 'underline' },
+        { tag: [t.monospace, t.string], color: '#86efac' },
+        { tag: [t.quote, t.comment, t.meta], color: '#9ca3af' },
+        { tag: [t.keyword, t.operator, t.punctuation], color: '#c4b5fd' },
+        { tag: [t.number, t.bool, t.atom], color: '#fbbf24' },
+        { tag: [t.strikethrough], textDecoration: 'line-through', color: '#9ca3af' },
+      ]);
+
+      // Remove Mod-/ (toggleComment) so Ctrl/Cmd+/ switches Source/WYSIWYG cleanly without inserting <!-- -->
+      const filteredDefaultKeymap = cmCmds.defaultKeymap.filter((b) => b.key !== 'Mod-/');
 
       const extensions = [
         cmView.lineNumbers(),
@@ -118,7 +139,7 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
         cmCmds.history(),
         cmSearch.search(),
         cmView.keymap.of([
-          ...cmCmds.defaultKeymap,
+          ...filteredDefaultKeymap,
           ...cmCmds.historyKeymap,
           ...cmSearch.searchKeymap,
           cmCmds.indentWithTab,
@@ -140,7 +161,12 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
       if (!largeFileMode && !plainTextMode) {
         extensions.push(
           cmMd.markdown(),
-          cmLang.syntaxHighlighting(cmLang.defaultHighlightStyle, { fallback: true }),
+          highlightComp.of(
+            cmLang.syntaxHighlighting(
+              isDarkRef.current ? darkHighlightStyle : cmLang.defaultHighlightStyle,
+              { fallback: true },
+            ),
+          ),
           cmLang.bracketMatching(),
         );
       }
@@ -157,7 +183,15 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
         parent: hostRef.current,
       });
       viewRef.current = view;
-      cmModulesRef.current = { cmView, cmState, themeComp, editableComp };
+      cmModulesRef.current = {
+        cmView,
+        cmState,
+        cmLang,
+        themeComp,
+        editableComp,
+        highlightComp,
+        darkHighlightStyle,
+      };
       lastEmittedRef.current = initialDoc;
       scrollerEl = view.scrollDOM;
       scrollerEl.addEventListener('scroll', handleScroll, { passive: true });
@@ -188,10 +222,21 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
     const view = viewRef.current;
     const mods = cmModulesRef.current;
     if (!view || !mods) return;
+    const effects = [mods.themeComp.reconfigure(buildThemeExt(mods.cmView, isDark))];
+    if (!largeFileMode && !plainTextMode) {
+      effects.push(
+        mods.highlightComp.reconfigure(
+          mods.cmLang.syntaxHighlighting(
+            isDark ? mods.darkHighlightStyle : mods.cmLang.defaultHighlightStyle,
+            { fallback: true },
+          ),
+        ),
+      );
+    }
     view.dispatch({
-      effects: mods.themeComp.reconfigure(buildThemeExt(mods.cmView, isDark)),
+      effects,
     });
-  }, [isDark]);
+  }, [isDark, largeFileMode, plainTextMode]);
 
   // Dynamically reconfigure editable without destroying EditorView or undo stack
   useEffect(() => {

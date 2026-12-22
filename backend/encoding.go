@@ -139,6 +139,42 @@ type DecodedDocument struct {
 	ByteLength    int
 	SHA256        string
 	HasLossyBytes bool
+	HasBOM        bool
+}
+
+// hasInvalidUTF16Units checks whether a UTF-16 byte stream (without BOM) contains
+// an odd trailing byte or an unpaired surrogate code unit. A valid literal U+FFFD
+// (FD FF in LE / FF FD in BE) is NOT malformed and must not be flagged as lossy.
+func hasInvalidUTF16Units(buf []byte, littleEndian bool) bool {
+	if len(buf)%2 != 0 {
+		return true
+	}
+	for i := 0; i < len(buf); i += 2 {
+		var u uint16
+		if littleEndian {
+			u = uint16(buf[i]) | uint16(buf[i+1])<<8
+		} else {
+			u = uint16(buf[i])<<8 | uint16(buf[i+1])
+		}
+		if u >= 0xD800 && u <= 0xDBFF {
+			if i+2 >= len(buf) {
+				return true
+			}
+			var next uint16
+			if littleEndian {
+				next = uint16(buf[i+2]) | uint16(buf[i+3])<<8
+			} else {
+				next = uint16(buf[i+2])<<8 | uint16(buf[i+3])
+			}
+			if next < 0xDC00 || next > 0xDFFF {
+				return true
+			}
+			i += 2
+		} else if u >= 0xDC00 && u <= 0xDFFF {
+			return true
+		}
+	}
+	return false
 }
 
 func decodeDocumentBuffer(buf []byte, explicitEncoding string) DecodedDocument {
@@ -149,11 +185,13 @@ func decodeDocumentBuffer(buf []byte, explicitEncoding string) DecodedDocument {
 
 	var rawText string
 	var hasLossy bool
+	hasBOM := false
 	switch enc {
 	case "utf-8-bom":
 		slice := buf
 		if len(slice) >= 3 && slice[0] == 0xEF && slice[1] == 0xBB && slice[2] == 0xBF {
 			slice = slice[3:]
+			hasBOM = true
 		}
 		hasLossy = !utf8.Valid(slice)
 		rawText = strings.ToValidUTF8(string(slice), "\uFFFD")
@@ -164,14 +202,18 @@ func decodeDocumentBuffer(buf []byte, explicitEncoding string) DecodedDocument {
 		slice := buf
 		if len(slice) >= 2 && slice[0] == 0xFF && slice[1] == 0xFE {
 			slice = slice[2:]
+			hasBOM = true
 		}
-		rawText, hasLossy = decodeWithEncoding(slice, textEncodingByName(enc))
+		rawText, _ = decodeWithEncoding(slice, textEncodingByName(enc))
+		hasLossy = hasInvalidUTF16Units(slice, true)
 	case "utf-16be":
 		slice := buf
 		if len(slice) >= 2 && slice[0] == 0xFE && slice[1] == 0xFF {
 			slice = slice[2:]
+			hasBOM = true
 		}
-		rawText, hasLossy = decodeWithEncoding(slice, textEncodingByName(enc))
+		rawText, _ = decodeWithEncoding(slice, textEncodingByName(enc))
+		hasLossy = hasInvalidUTF16Units(slice, false)
 	default:
 		rawText, hasLossy = decodeWithEncoding(buf, textEncodingByName(enc))
 	}
@@ -185,6 +227,7 @@ func decodeDocumentBuffer(buf []byte, explicitEncoding string) DecodedDocument {
 		ByteLength:    len(buf),
 		SHA256:        sha256Hex(buf),
 		HasLossyBytes: hasLossy,
+		HasBOM:        hasBOM,
 	}
 }
 
@@ -204,7 +247,15 @@ func decodeWithEncoding(buf []byte, enc encoding.Encoding) (string, bool) {
 // encodeDocumentContent encodes text while preserving BOM and line endings,
 // and rejects lossy legacy encodings to prevent silent data corruption.
 func encodeDocumentContent(content, encName, lineEnding string) ([]byte, error) {
+	return encodeDocumentContentWithBOM(content, encName, lineEnding, nil)
+}
+
+func encodeDocumentContentWithBOM(content, encName, lineEnding string, hasBOM *bool) ([]byte, error) {
 	withLE := applyLineEnding(content, lineEnding)
+	includeUTF16BOM := true
+	if hasBOM != nil {
+		includeUTF16BOM = *hasBOM
+	}
 	switch encName {
 	case "utf-8":
 		return []byte(withLE), nil
@@ -218,11 +269,17 @@ func encodeDocumentContent(content, encName, lineEnding string) ([]byte, error) 
 		if err != nil {
 			return nil, newAppError(http.StatusUnprocessableEntity, "ENCODING_LOSS", "UTF-16LE 编码失败", map[string]any{"encoding": encName})
 		}
+		if !includeUTF16BOM {
+			return body, nil
+		}
 		return append([]byte{0xFF, 0xFE}, body...), nil
 	case "utf-16be":
 		body, err := encodeStrict(withLE, textEncodingByName(encName))
 		if err != nil {
 			return nil, newAppError(http.StatusUnprocessableEntity, "ENCODING_LOSS", "UTF-16BE 编码失败", map[string]any{"encoding": encName})
+		}
+		if !includeUTF16BOM {
+			return body, nil
 		}
 		return append([]byte{0xFE, 0xFF}, body...), nil
 	default:

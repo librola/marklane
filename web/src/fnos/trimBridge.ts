@@ -4,6 +4,7 @@ export const APP_NAME = 'fnos-md-editor';
 export const GATEWAY_PREFIX = '/app/fnos-md-editor';
 const CALLBACK_PATH = `${GATEWAY_PREFIX}/callback.html`;
 const STATE_STORAGE_KEY = `${APP_NAME}:auth-state-v2`;
+const STATE_PREFIX = `${APP_NAME}:auth-state-v3:`;
 const AUTH_MESSAGE_TYPE = `${APP_NAME}:auth-result`;
 const AUTH_ACK_TYPE = `${APP_NAME}:auth-ack`;
 const STATE_TTL_MS = 10 * 60 * 1000;
@@ -28,31 +29,68 @@ export interface HostEnvState {
 
 interface StoredAuthState {
   state: string;
+  kind: 'folder' | 'file';
   createdAt: number;
 }
 
-function createAuthState(): string {
+function safeStorageSet(storage: Storage | undefined, key: string, value: string): boolean {
+  if (!storage) return false;
+  try {
+    storage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function safeStorageGet(storage: Storage | undefined, key: string): string | null {
+  if (!storage) return null;
+  try {
+    return storage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeStorageRemove(storage: Storage | undefined, key: string): void {
+  if (!storage) return;
+  try {
+    storage.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
+
+function createAuthState(kind: 'folder' | 'file'): string {
   const state =
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  const payload: StoredAuthState = { state, createdAt: Date.now() };
-  try {
-    localStorage.setItem(STATE_STORAGE_KEY, JSON.stringify(payload));
-  } catch {
-    sessionStorage.setItem(STATE_STORAGE_KEY, JSON.stringify(payload));
-  }
+  const payload: StoredAuthState = { state, kind, createdAt: Date.now() };
+  const raw = JSON.stringify(payload);
+  const key = `${STATE_PREFIX}${state}`;
+  safeStorageSet(typeof localStorage !== 'undefined' ? localStorage : undefined, key, raw);
+  safeStorageSet(typeof sessionStorage !== 'undefined' ? sessionStorage : undefined, key, raw);
   return state;
 }
 
-function readStoredAuthState(): StoredAuthState | null {
+function readStoredAuthState(state: string): StoredAuthState | null {
+  const key = `${STATE_PREFIX}${state}`;
+  const raw =
+    safeStorageGet(typeof localStorage !== 'undefined' ? localStorage : undefined, key) ||
+    safeStorageGet(typeof sessionStorage !== 'undefined' ? sessionStorage : undefined, key) ||
+    safeStorageGet(typeof localStorage !== 'undefined' ? localStorage : undefined, STATE_STORAGE_KEY) ||
+    safeStorageGet(typeof sessionStorage !== 'undefined' ? sessionStorage : undefined, STATE_STORAGE_KEY);
+  if (!raw) return null;
   try {
-    const raw = localStorage.getItem(STATE_STORAGE_KEY) || sessionStorage.getItem(STATE_STORAGE_KEY);
-    if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<StoredAuthState>;
     if (typeof parsed.state === 'string' && typeof parsed.createdAt === 'number') {
       if (Date.now() - parsed.createdAt <= STATE_TTL_MS) {
-        return { state: parsed.state, createdAt: parsed.createdAt };
+        return {
+          state: parsed.state,
+          kind: parsed.kind === 'file' ? 'file' : 'folder',
+          createdAt: parsed.createdAt,
+        };
       }
     }
   } catch {
@@ -61,26 +99,20 @@ function readStoredAuthState(): StoredAuthState | null {
   return null;
 }
 
-function clearStoredAuthState(): void {
-  try {
-    localStorage.removeItem(STATE_STORAGE_KEY);
-  } catch {
-    // ignore
-  }
-  try {
-    sessionStorage.removeItem(STATE_STORAGE_KEY);
-  } catch {
-    // ignore
-  }
+function clearStoredAuthState(state: string): void {
+  const key = `${STATE_PREFIX}${state}`;
+  safeStorageRemove(typeof localStorage !== 'undefined' ? localStorage : undefined, key);
+  safeStorageRemove(typeof sessionStorage !== 'undefined' ? sessionStorage : undefined, key);
 }
 
-function validateAndConsumeAuthState(returnedState?: string): boolean {
-  const stored = readStoredAuthState();
-  if (!stored || !returnedState || stored.state !== returnedState) {
-    return false;
+function validateAndConsumeAuthState(returnedState?: string): StoredAuthState | null {
+  if (!returnedState) return null;
+  const stored = readStoredAuthState(returnedState);
+  if (!stored || stored.state !== returnedState) {
+    return null;
   }
-  clearStoredAuthState();
-  return true;
+  clearStoredAuthState(returnedState);
+  return stored;
 }
 
 export async function initializeHostEnvironment(callbacks: {
@@ -143,8 +175,12 @@ function isStandaloneWebRuntime(): boolean {
   if (sdk.isStandaloneWeb) return true;
   // Fast heuristic before sdk.ready() completes: top-level browser tab (not iframe, not flutter webview)
   if (typeof window !== 'undefined' && sdk.isWeb) {
-    const inIframe = window.self !== window.top;
-    if (!inIframe) return true;
+    try {
+      const inIframe = window.self !== window.top;
+      if (!inIframe) return true;
+    } catch {
+      return false;
+    }
   }
   return false;
 }
@@ -152,22 +188,28 @@ function isStandaloneWebRuntime(): boolean {
 async function openStandaloneAuthPopup(
   action: 'pickUserFile' | 'pickSharedFile' | 'authorizeUserFile',
   params: Record<string, unknown>,
+  preopenedPopup: Window | null = null,
 ): Promise<void> {
-  await ensureSdkReady();
-  const buildUrl = (sdk as unknown as { buildAppAuthUrl?: (a: string, p: Record<string, unknown>) => string }).buildAppAuthUrl;
-  if (typeof buildUrl === 'function') {
-    const url = buildUrl.call(sdk, action, params);
-    const popup = window.open(url, '_blank', 'width=760,height=640');
-    if (!popup) {
-      throw new Error('浏览器拦截了授权弹窗，请允许此站点弹出窗口后重试');
-    }
-    return;
+  // Reserve popup synchronously inside the user click gesture before awaiting async SDK URL resolution
+  const popup = preopenedPopup ?? window.open('about:blank', '_blank', 'width=760,height=640');
+  if (!popup) {
+    throw new Error('浏览器拦截了授权弹窗，请允许此站点弹出窗口后重试');
   }
-  await sdk.openAppAuth(
-    action as never,
-    params as never,
-    { target: '_blank', features: 'width=760,height=640' },
-  );
+  try {
+    await ensureSdkReady();
+    const url = await sdk.buildAppAuthUrl(action as never, params as never);
+    if (typeof url !== 'string' || !url.trim()) {
+      throw new Error('生成飞牛授权链接失败');
+    }
+    popup.location.href = url;
+  } catch (err) {
+    try {
+      popup.close();
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
 }
 
 /**
@@ -175,7 +217,7 @@ async function openStandaloneAuthPopup(
  */
 export async function pickUserFolder(): Promise<{ paths: string[]; openedExternalAuth: boolean }> {
   if (isStandaloneWebRuntime()) {
-    const state = createAuthState();
+    const state = createAuthState('folder');
     await openStandaloneAuthPopup('pickUserFile', {
       appName: APP_NAME,
       directory: true,
@@ -188,7 +230,7 @@ export async function pickUserFolder(): Promise<{ paths: string[]; openedExterna
 
   await ensureSdkReady();
   if (sdk.isStandaloneWeb) {
-    const state = createAuthState();
+    const state = createAuthState('folder');
     await openStandaloneAuthPopup('pickUserFile', {
       appName: APP_NAME,
       directory: true,
@@ -219,7 +261,7 @@ export async function pickSingleMarkdownFile(): Promise<{
   openedExternalAuth: boolean;
 }> {
   if (isStandaloneWebRuntime()) {
-    const state = createAuthState();
+    const state = createAuthState('file');
     await openStandaloneAuthPopup('pickUserFile', {
       appName: APP_NAME,
       directory: false,
@@ -233,7 +275,7 @@ export async function pickSingleMarkdownFile(): Promise<{
 
   await ensureSdkReady();
   if (sdk.isStandaloneWeb) {
-    const state = createAuthState();
+    const state = createAuthState('file');
     await openStandaloneAuthPopup('pickUserFile', {
       appName: APP_NAME,
       directory: false,
@@ -265,7 +307,7 @@ export async function pickSingleMarkdownFile(): Promise<{
 export async function pickSharedFolder(): Promise<{ paths: string[]; openedExternalAuth: boolean }> {
   const sharedGroups = ['myFiles', 'otherShare', 'team', 'storage'] as const;
   if (isStandaloneWebRuntime()) {
-    const state = createAuthState();
+    const state = createAuthState('folder');
     await openStandaloneAuthPopup('pickSharedFile', {
       appName: APP_NAME,
       sidebarGroup: [...sharedGroups],
@@ -277,7 +319,7 @@ export async function pickSharedFolder(): Promise<{ paths: string[]; openedExter
 
   await ensureSdkReady();
   if (sdk.isStandaloneWeb) {
-    const state = createAuthState();
+    const state = createAuthState('folder');
     await openStandaloneAuthPopup('pickSharedFile', {
       appName: APP_NAME,
       sidebarGroup: [...sharedGroups],
@@ -306,7 +348,7 @@ export async function authorizeSpecificUserFolder(
   folderPath: string,
 ): Promise<{ authorized: boolean; openedExternalAuth: boolean }> {
   if (isStandaloneWebRuntime()) {
-    const state = createAuthState();
+    const state = createAuthState('folder');
     await openStandaloneAuthPopup('authorizeUserFile', {
       appName: APP_NAME,
       path: folderPath,
@@ -318,7 +360,7 @@ export async function authorizeSpecificUserFolder(
 
   await ensureSdkReady();
   if (sdk.isStandaloneWeb) {
-    const state = createAuthState();
+    const state = createAuthState('folder');
     await openStandaloneAuthPopup('authorizeUserFile', {
       appName: APP_NAME,
       path: folderPath,
@@ -379,14 +421,15 @@ export function handleAuthCallback(): { ok: boolean; message: string } {
 }
 
 export function listenForAuthCallbackMessage(
-  onResult: (result: AppAuthResult) => void,
+  onResult: (result: AppAuthResult & { kind?: 'folder' | 'file' }) => void,
 ): () => void {
   const listener = (event: MessageEvent) => {
     if (event.origin !== window.location.origin) return;
     if (event.data?.type !== AUTH_MESSAGE_TYPE) return;
     const result = event.data.result as AppAuthResult | undefined;
     const returnedState = typeof result?.state === 'string' ? result.state : undefined;
-    if (!result || !validateAndConsumeAuthState(returnedState)) {
+    const stored = result ? validateAndConsumeAuthState(returnedState) : null;
+    if (!result || !stored) {
       return;
     }
     try {
@@ -397,7 +440,7 @@ export function listenForAuthCallbackMessage(
     } catch {
       // ignore cross-window ack failure
     }
-    onResult(result);
+    onResult({ ...result, kind: stored.kind });
   };
   window.addEventListener('message', listener);
   return () => window.removeEventListener('message', listener);

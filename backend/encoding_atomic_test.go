@@ -108,4 +108,49 @@ func TestAtomicSaveConflictAndHistoryStore(t *testing.T) {
 	if !ok || content != "# v1\n" {
 		t.Fatalf("restore snapshot failed: ok=%v content=%q", ok, content)
 	}
+
+	// BOM-less UTF-16LE roundtrip keeps no BOM, and valid literal U+FFFD is NOT flagged as lossy
+	bomless := []byte{0x41, 0x00, 0xFD, 0xFF, 0x42, 0x00} // "A\uFFFDB" in UTF-16LE without BOM
+	dec := decodeDocumentBuffer(bomless, "utf-16le")
+	if dec.HasBOM {
+		t.Fatal("expected HasBOM=false for BOM-less UTF-16LE")
+	}
+	if dec.HasLossyBytes {
+		t.Fatal("valid literal U+FFFD in UTF-16LE should not be marked lossy")
+	}
+	hasBOM := dec.HasBOM
+	reenc, err := encodeDocumentContentWithBOM(dec.Content, "utf-16le", "LF", &hasBOM)
+	if err != nil || string(reenc) != string(bomless) {
+		t.Fatalf("expected BOM-less UTF-16LE roundtrip, got %x err=%v", reenc, err)
+	}
+
+	// Strict snapshot >4 MiB returns 413 SNAPSHOT_TOO_LARGE
+	oversize := make([]byte, maxSnapshotBytes+10)
+	for i := range oversize {
+		oversize[i] = 'a'
+	}
+	if _, serr := store.RecordSnapshotStrict(1000, "/vol1/1000/big.md", string(oversize), "manual"); serr == nil {
+		t.Fatal("expected SNAPSHOT_TOO_LARGE error for >4 MiB manual snapshot")
+	}
+
+	// Folder rename migrates descendant document history
+	_, _ = store.RecordSnapshot(1000, "/vol1/1000/folderA/sub/note.md", "# nested\n", "auto")
+	store.MigrateDocumentPath(1000, "/vol1/1000/folderA", "/vol1/1000/folderB")
+	if got := len(store.ListSnapshots(1000, "/vol1/1000/folderB/sub/note.md")); got != 1 {
+		t.Fatalf("expected migrated descendant history at folderB, got %d", got)
+	}
+
+	// Corrupt index aborts GC without deleting valid blobs of other documents
+	_, _ = store.RecordSnapshot(1000, "/vol1/1000/keep.md", "# keep unique content\n", "auto")
+	_, _ = store.RecordSnapshot(1000, "/vol1/1000/del.md", "# delete me\n", "auto")
+	corruptIdx := filepath.Join(store.indexDir(1000), "corrupt-index.json")
+	_ = os.WriteFile(corruptIdx, []byte("{not-json"), 0o600)
+	store.RemoveDocumentHistory(1000, "/vol1/1000/del.md")
+	keepList := store.ListSnapshots(1000, "/vol1/1000/keep.md")
+	if len(keepList) != 1 {
+		t.Fatalf("expected keep.md snapshot to survive GC abort, got %d", len(keepList))
+	}
+	if _, keepContent, ok := store.GetSnapshotContent(1000, "/vol1/1000/keep.md", keepList[0].ID); !ok || keepContent != "# keep unique content\n" {
+		t.Fatalf("keep.md blob was lost during GC abort: ok=%v", ok)
+	}
 }

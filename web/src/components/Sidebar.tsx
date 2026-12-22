@@ -85,7 +85,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   if (!open) return null;
 
-  const renderEntries = (dirPath: string, depth: number): React.ReactNode => {
+  const renderEntries = (
+    dirPath: string,
+    depth: number,
+    ancestors: Set<string>,
+  ): React.ReactNode => {
+    if (depth > 20) {
+      return (
+        <div className="fnos-tree-empty" style={{ paddingLeft: 18 + depth * 14 }}>
+          （目录嵌套层级过深，已停止展开）
+        </div>
+      );
+    }
     const cached = treeCache[dirPath];
     if (cached === undefined) {
       return (
@@ -103,15 +114,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
 
     return cached.map((entry) => {
-      const isExpanded = Boolean(expandedDirs[entry.path]);
+      const isCyclic = entry.isDirectory && ancestors.has(entry.path);
+      const isExpanded = !isCyclic && Boolean(expandedDirs[entry.path]);
       const isActive = entry.path === activeFilePath;
+      const nextAncestors = new Set(ancestors);
+      nextAncestors.add(entry.path);
 
       return (
-        <div key={entry.path}>
+        <div key={`${dirPath}::${entry.name}`}>
           <div
             className={`fnos-tree-row ${isActive ? 'active' : ''}`}
             style={{ paddingLeft: 10 + depth * 14 }}
-            onClick={() => (entry.isDirectory ? onToggleDir(entry.path) : onSelectFile(entry.path))}
+            onClick={() => {
+              if (isCyclic) return;
+              if (entry.isDirectory) onToggleDir(entry.path);
+              else onSelectFile(entry.path);
+            }}
             title={entry.semanticPath}
           >
             <span className="fnos-tree-icon">
@@ -130,7 +148,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {isExpanded ? <FolderOpen size={14} /> : <Folder size={14} />}
               </span>
             )}
-            <span className="fnos-tree-name">{entry.name}</span>
+            <span className="fnos-tree-name">
+              {entry.name}
+              {entry.isSymlink ? ' ↗' : ''}
+            </span>
             {!entry.writable && (
               <span className="fnos-tree-lock" title="只读权限">
                 <Lock size={11} />
@@ -155,19 +176,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </button>
                 </>
               )}
-              {entry.writable && (
+              {!entry.isSymlink && entry.writable && entry.deletable && (
                 <button type="button" title="重命名" onClick={() => onRenameEntry(entry)}>
                   <Edit3 size={12} />
                 </button>
               )}
-              {entry.deletable && (
+              {!entry.isSymlink && entry.deletable && (
                 <button type="button" title="删除" onClick={() => onDeleteEntry(entry)}>
                   <Trash2 size={12} />
                 </button>
               )}
             </span>
           </div>
-          {entry.isDirectory && isExpanded && renderEntries(entry.path, depth + 1)}
+          {entry.isDirectory && isExpanded && renderEntries(entry.path, depth + 1, nextAncestors)}
         </div>
       );
     });
@@ -230,7 +251,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   )}
                 </span>
               </div>
-              {isExpanded && renderEntries(root.path, 1)}
+              {isExpanded && renderEntries(root.path, 1, new Set([root.path]))}
             </div>
           );
         })}

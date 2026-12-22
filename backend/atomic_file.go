@@ -110,10 +110,14 @@ type AtomicSaveOptions struct {
 	RealPath         string
 	Content          string
 	Encoding         string
+	OriginalEncoding string
+	HasBOM           *bool
 	LineEnding       string
 	ExpectedSHA256   string
 	ForceOverwrite   bool
 	WithinFolderRoot bool
+	RecoveryDir      string
+	OnCommitted      func(prevBuf []byte)
 }
 
 type AtomicSaveResult struct {
@@ -121,6 +125,7 @@ type AtomicSaveResult struct {
 	ByteLength     int
 	MtimeMs        int64
 	PreviousBuffer []byte
+	AtomicWrite    bool
 }
 
 func syncParentDir(dir string) {
@@ -130,20 +135,52 @@ func syncParentDir(dir string) {
 	}
 }
 
-func writeFileInPlace(realPath string, encoded []byte) error {
+func writeFileInPlaceSafe(realPath string, encoded, prevBuf []byte, recoveryDir string) error {
+	var backupPath string
+	if len(prevBuf) > 0 && recoveryDir != "" {
+		if err := os.MkdirAll(recoveryDir, 0o700); err == nil {
+			candidate := filepath.Join(recoveryDir, fmt.Sprintf("inplace-%s.bak", randomHexID(8)))
+			if werr := writeFileAtomic(candidate, prevBuf, 0o600); werr == nil {
+				backupPath = candidate
+			}
+		}
+	}
+
 	f, err := os.OpenFile(realPath, os.O_WRONLY|os.O_TRUNC, 0)
 	if err != nil {
+		if backupPath != "" {
+			_ = os.Remove(backupPath)
+		}
 		return err
 	}
-	if _, err := f.Write(encoded); err != nil {
-		_ = f.Close()
-		return err
+	writeErr := error(nil)
+	if _, werr := f.Write(encoded); werr != nil {
+		writeErr = werr
+	} else if serr := f.Sync(); serr != nil {
+		writeErr = serr
 	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return err
+	closeErr := f.Close()
+	if writeErr == nil {
+		writeErr = closeErr
 	}
-	return f.Close()
+	if writeErr != nil {
+		// Best-effort exact-byte rollback on partial write / ENOSPC
+		if len(prevBuf) > 0 {
+			if rf, rerr := os.OpenFile(realPath, os.O_WRONLY|os.O_TRUNC, 0); rerr == nil {
+				_, rwErr := rf.Write(prevBuf)
+				rsErr := rf.Sync()
+				rcErr := rf.Close()
+				if rwErr == nil && rsErr == nil && rcErr == nil && backupPath != "" {
+					_ = os.Remove(backupPath)
+				}
+			}
+		}
+		return writeErr
+	}
+	if backupPath != "" {
+		_ = os.Remove(backupPath)
+	}
+	return nil
 }
 
 // atomicSaveDocumentFile serializes saves per file path, verifies disk hash,
@@ -151,7 +188,7 @@ func writeFileInPlace(realPath string, encoded []byte) error {
 // and falls back cleanly to in-place write when parent directory is non-writable (single-file mode)
 // or when preserving hardlinks.
 func atomicSaveDocumentFile(opts AtomicSaveOptions) (AtomicSaveResult, error) {
-	encoded, err := encodeDocumentContent(opts.Content, opts.Encoding, opts.LineEnding)
+	encoded, err := encodeDocumentContentWithBOM(opts.Content, opts.Encoding, opts.LineEnding, opts.HasBOM)
 	if err != nil {
 		return AtomicSaveResult{}, err
 	}
@@ -189,8 +226,11 @@ func atomicSaveDocumentFile(opts AtomicSaveOptions) (AtomicSaveResult, error) {
 		}
 		diskSHA := sha256Hex(prevBuf)
 		if !opts.ForceOverwrite && diskSHA != opts.ExpectedSHA256 {
-			// Auto-detect original disk encoding so encoding conversions never produce garbled conflict diffs
-			diskDecoded := decodeDocumentBuffer(prevBuf, "")
+			diskEnc := ""
+			if isSupportedEncoding(opts.OriginalEncoding) {
+				diskEnc = opts.OriginalEncoding
+			}
+			diskDecoded := decodeDocumentBuffer(prevBuf, diskEnc)
 			return AtomicSaveResult{}, &FileConflictError{
 				DiskSHA256:  diskSHA,
 				DiskContent: diskDecoded.Content,
@@ -250,7 +290,11 @@ func atomicSaveDocumentFile(opts AtomicSaveOptions) (AtomicSaveResult, error) {
 				latestSHA := sha256Hex(latestBuf)
 				if latestSHA != opts.ExpectedSHA256 {
 					_ = os.Remove(tempPath)
-					diskDecoded := decodeDocumentBuffer(latestBuf, "")
+					diskEnc := ""
+					if isSupportedEncoding(opts.OriginalEncoding) {
+						diskEnc = opts.OriginalEncoding
+					}
+					diskDecoded := decodeDocumentBuffer(latestBuf, diskEnc)
 					return AtomicSaveResult{}, &FileConflictError{
 						DiskSHA256:  latestSHA,
 						DiskContent: diskDecoded.Content,
@@ -273,12 +317,16 @@ func atomicSaveDocumentFile(opts AtomicSaveOptions) (AtomicSaveResult, error) {
 	}
 
 	if useInPlace {
-		if err := writeFileInPlace(opts.RealPath, encoded); err != nil {
+		if err := writeFileInPlaceSafe(opts.RealPath, encoded, prevBuf, opts.RecoveryDir); err != nil {
 			if os.IsPermission(err) {
 				return AtomicSaveResult{}, newAppError(http.StatusForbidden, "ACL_DENIED", "当前无权写入该文件", nil)
 			}
 			return AtomicSaveResult{}, newAppError(http.StatusInternalServerError, "WRITE_FAILED", "写入文件失败", nil)
 		}
+	}
+
+	if opts.OnCommitted != nil {
+		opts.OnCommitted(prevBuf)
 	}
 
 	newStat, _ := os.Stat(opts.RealPath)
@@ -292,5 +340,6 @@ func atomicSaveDocumentFile(opts AtomicSaveOptions) (AtomicSaveResult, error) {
 		ByteLength:     len(encoded),
 		MtimeMs:        mtimeMs,
 		PreviousBuffer: prevBuf,
+		AtomicWrite:    !useInPlace,
 	}, nil
 }

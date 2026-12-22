@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const backendDir = path.join(rootDir, 'backend');
 
-function unixGet(socketPath, reqPath) {
+function unixGet(socketPath, reqPath, timeoutMs = 8000) {
   return new Promise((resolve, reject) => {
     const req = http.request({ socketPath, path: reqPath, method: 'GET' }, (res) => {
       const chunks = [];
@@ -19,6 +19,9 @@ function unixGet(socketPath, reqPath) {
           body: Buffer.concat(chunks).toString('utf8'),
         });
       });
+    });
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(new Error(`Request timed out after ${timeoutMs}ms: ${reqPath}`));
     });
     req.on('error', reject);
     req.end();
@@ -53,7 +56,7 @@ if (buildRes.status !== 0) {
 }
 
 const child = spawn(binPath, ['--dev', '--socket', socketPath], {
-  cwd: rootDir,
+  cwd: tmpDir,
   env: {
     ...process.env,
     TRIM_APPDEST: path.join(rootDir, 'fpk', 'app'),
@@ -62,6 +65,10 @@ const child = spawn(binPath, ['--dev', '--socket', socketPath], {
     TRIM_PKGTMP: path.join(tmpDir, 'tmp'),
   },
   stdio: ['ignore', 'pipe', 'pipe'],
+});
+const childExitPromise = new Promise((resolve) => {
+  child.once('exit', resolve);
+  child.once('error', resolve);
 });
 
 try {
@@ -77,13 +84,18 @@ try {
     throw new Error('index.html has no asset references');
   }
   for (const ref of assetRefs) {
-    if (!ref.startsWith('/app/fnos-md-editor/assets/')) {
+    if (!ref.startsWith('/app/fnos-md-editor/assets/') && ref !== '/app/fnos-md-editor/icon.svg') {
       throw new Error(`Asset ref must use absolute gateway prefix to avoid no-slash 404: ${ref}`);
     }
     const assetRes = await unixGet(socketPath, ref);
     if (assetRes.status !== 200) {
       throw new Error(`Asset ${ref} returned HTTP ${assetRes.status}`);
     }
+  }
+
+  const openRes = await unixGet(socketPath, '/app/fnos-md-editor/open?path=/vol1/1000/test.md');
+  if (openRes.status !== 200 || !openRes.body.includes('<!doctype html>')) {
+    throw new Error(`Unexpected /open route response: ${openRes.status}`);
   }
 
   const cbRes = await unixGet(socketPath, '/app/fnos-md-editor/callback.html');
@@ -104,8 +116,13 @@ try {
 
   console.log('Go binary E2E Unix Socket smoke test passed: health, index.html, callback.html, /api/me, /api/roots');
 } finally {
-  child.kill('SIGTERM');
-  await new Promise((resolve) => child.once('exit', resolve));
+  if (child.exitCode === null && child.signalCode === null) {
+    child.kill('SIGTERM');
+  }
+  await Promise.race([
+    childExitPromise,
+    new Promise((resolve) => setTimeout(resolve, 4000)),
+  ]);
   let socketStillExists = true;
   try {
     await fs.access(socketPath);

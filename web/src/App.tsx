@@ -88,6 +88,7 @@ function isTabDirty(
 }
 
 interface OpenTab {
+  id: string;
   doc: OpenedDocument;
   content: string;
   dirty: boolean;
@@ -95,9 +96,11 @@ interface OpenTab {
   encoding: SupportedEncoding;
   lineEnding: LineEnding;
   reloadRev: number;
+  conflictDeferred?: boolean;
 }
 
 interface ConflictState {
+  tabId: string;
   path: string;
   payload: ConflictPayload;
 }
@@ -106,15 +109,37 @@ interface PendingEntryAuth {
   filePath: string;
   parentDir?: string;
   semanticParentDir?: string;
+  reason?: 'NOT_AUTHORIZED' | 'ACL_DENIED';
+}
+
+function safeLocalGet(key: string): string | null {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeLocalSet(key: string, val: string): void {
+  try {
+    if (typeof window !== 'undefined') window.localStorage.setItem(key, val);
+  } catch {
+    // ignore storage-disabled webviews
+  }
+}
+
+let nextTabUid = 1;
+function makeTabId(): string {
+  return `tab-${Date.now()}-${nextTabUid++}`;
 }
 
 export const App: React.FC = () => {
   const hasExplicitSavedThemeRef = useRef<boolean>(
-    Boolean(typeof window !== 'undefined' && localStorage.getItem('fnos-md:theme')),
+    Boolean(safeLocalGet('fnos-md:theme')),
   );
 
   const [themeId, setThemeId] = useState<ThemeId>(() => {
-    const saved = localStorage.getItem('fnos-md:theme') as ThemeId | null;
+    const saved = safeLocalGet('fnos-md:theme') as ThemeId | null;
     if (THEMES.some((t) => t.id === saved)) return saved!;
     const prefersDark =
       typeof window !== 'undefined' &&
@@ -124,7 +149,7 @@ export const App: React.FC = () => {
 
   const selectTheme = useCallback((next: ThemeId) => {
     hasExplicitSavedThemeRef.current = true;
-    localStorage.setItem('fnos-md:theme', next);
+    safeLocalSet('fnos-md:theme', next);
     setThemeId(next);
   }, []);
 
@@ -162,7 +187,7 @@ export const App: React.FC = () => {
   const [wysiwygScrollRatio, setWysiwygScrollRatio] = useState<number | null>(null);
   const [sourceScrollRatio, setSourceScrollRatio] = useState<number | null>(null);
   const [headingJump, setHeadingJump] = useState<{ index: number; seq: number } | null>(null);
-  const [sourceJump, setSourceJump] = useState<{ line: number; seq: number } | null>(null);
+  const [sourceJump, setSourceJump] = useState<{ path: string; line: number; seq: number } | null>(null);
 
   const [exportOpen, setExportOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -172,7 +197,8 @@ export const App: React.FC = () => {
   const [toast, setToast] = useState<string | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
-  const autoSaveTimerRef = useRef<number | null>(null);
+  const autoSaveTimersRef = useRef<Map<string, number>>(new Map());
+  const tabBaselineRef = useRef<Map<string, { sha256: string; content: string; encoding: SupportedEncoding; lineEnding: LineEnding }>>(new Map());
   const themeMenuRef = useRef<HTMLDivElement | null>(null);
   const panesRef = useRef<HTMLDivElement | null>(null);
   const jumpSeqRef = useRef(0);
@@ -189,8 +215,8 @@ export const App: React.FC = () => {
   expandedDirsRef.current = expandedDirs;
   const pendingEntryRef = useRef<PendingEntryAuth | null>(pendingEntry);
   pendingEntryRef.current = pendingEntry;
-  const savingPathsRef = useRef<Set<string>>(new Set());
-  const queuedSavePathsRef = useRef<Set<string>>(new Set());
+  const savingTabIdsRef = useRef<Set<string>>(new Set());
+  const queuedSaveTabIdsRef = useRef<Set<string>>(new Set());
 
   const activeTheme = useMemo(
     () => THEMES.find((t) => t.id === themeId) ?? THEMES[0]!,
@@ -269,8 +295,14 @@ export const App: React.FC = () => {
         setActivePath(filePath);
         setPendingEntry(null);
         if (opts?.jumpLine) {
+          if (!isPlainTextPath(filePath) && viewMode === 'wysiwyg') {
+            setViewMode('split');
+          }
           jumpSeqRef.current += 1;
-          setSourceJump({ line: opts.jumpLine, seq: jumpSeqRef.current });
+          setSourceJump({ path: filePath, line: opts.jumpLine, seq: jumpSeqRef.current });
+        }
+        if (window.innerWidth <= 768) {
+          setSidebarOpen(false);
         }
         return true;
       }
@@ -288,9 +320,32 @@ export const App: React.FC = () => {
         });
         if (mySeq !== openSeqRef.current) return false;
 
+        // If opened via symlink/alias pointing to an already-open dirty canonical doc, focus it instead of clobbering
+        const existingCanonical = tabsRef.current.find((t) => t.doc.path === doc.path);
+        if (existingCanonical && existingCanonical.dirty && !opts?.encoding && !opts?.forceReload) {
+          setActivePath(doc.path);
+          setPendingEntry(null);
+          if (opts?.jumpLine) {
+            if (!isPlainTextPath(doc.path) && viewMode === 'wysiwyg') {
+              setViewMode('split');
+            }
+            jumpSeqRef.current += 1;
+            setSourceJump({ path: doc.path, line: opts.jumpLine, seq: jumpSeqRef.current });
+          }
+          return true;
+        }
+
         setTabs((prev) => {
           const idx = prev.findIndex((t) => t.doc.path === doc.path);
+          const id = idx >= 0 ? prev[idx]!.id : makeTabId();
+          tabBaselineRef.current.set(id, {
+            sha256: doc.sha256,
+            content: doc.content,
+            encoding: doc.encoding,
+            lineEnding: doc.lineEnding,
+          });
           const nextTab: OpenTab = {
+            id,
             doc,
             content: doc.content,
             dirty: false,
@@ -298,6 +353,7 @@ export const App: React.FC = () => {
             encoding: doc.encoding,
             lineEnding: doc.lineEnding,
             reloadRev: (idx >= 0 ? prev[idx]!.reloadRev : 0) + 1,
+            conflictDeferred: false,
           };
           if (idx >= 0) {
             const copy = [...prev];
@@ -309,20 +365,22 @@ export const App: React.FC = () => {
         setActivePath(doc.path);
         setPendingEntry(null);
         if (doc.largeFileMode) {
-          setViewMode('source');
           showToast('检测到大文件（>2 MiB），已自动切换至轻量源码模式以保障流畅');
         }
         if (opts?.jumpLine) {
+          if (!isPlainTextPath(doc.path) && !doc.largeFileMode && viewMode === 'wysiwyg') {
+            setViewMode('split');
+          }
           jumpSeqRef.current += 1;
-          setSourceJump({ line: opts.jumpLine, seq: jumpSeqRef.current });
+          setSourceJump({ path: doc.path, line: opts.jumpLine, seq: jumpSeqRef.current });
         }
-        if (window.innerWidth < 768) {
+        if (window.innerWidth <= 768) {
           setSidebarOpen(false);
         }
         return true;
       } catch (err) {
         if (mySeq !== openSeqRef.current) return false;
-        if (err instanceof ApiClientError && err.code === 'TIMEOUT_OR_ABORTED') return false;
+        if (err instanceof ApiClientError && err.code === 'ABORTED') return false;
 
         if (
           err instanceof ApiClientError &&
@@ -339,13 +397,14 @@ export const App: React.FC = () => {
             filePath,
             parentDir: details.parentDir || fallbackParent,
             semanticParentDir: details.semanticParentDir,
+            reason: err.code as 'NOT_AUTHORIZED' | 'ACL_DENIED',
           });
         }
         showToast(err instanceof Error ? err.message : '打开文档失败');
         return false;
       }
     },
-    [showToast],
+    [showToast, viewMode],
   );
 
   const refreshRoots = useCallback(
@@ -382,32 +441,41 @@ export const App: React.FC = () => {
           }
         }
 
+        setExpandedDirs((prev) => {
+          const next: Record<string, boolean> = {};
+          for (const [k, v] of Object.entries(prev)) {
+            if (isUnderAnyRoot(k)) next[k] = v;
+          }
+          for (const d of dirsToReload) {
+            next[d] = true;
+          }
+          return next;
+        });
+        let firstRootEntries: DirectoryEntry[] | null = null;
         if (dirsToReload.size > 0) {
-          setExpandedDirs((prev) => {
-            const next: Record<string, boolean> = {};
-            for (const [k, v] of Object.entries(prev)) {
-              if (isUnderAnyRoot(k)) next[k] = v;
-            }
-            for (const d of dirsToReload) {
-              next[d] = true;
-            }
-            return next;
-          });
-          await Promise.all(Array.from(dirsToReload).map((d) => loadDirectory(d)));
+          const reloaded = await Promise.all(
+            Array.from(dirsToReload).map(async (d) => [d, await loadDirectory(d)] as const),
+          );
+          if (allRoots[0]) {
+            const match = reloaded.find(([d]) => d === allRoots[0]!.path);
+            if (match) firstRootEntries = match[1];
+          }
         }
 
         // If a pending file was waiting for folder authorization, open it automatically now!
         if (pendingEntryRef.current) {
           const pendingPath = pendingEntryRef.current.filePath;
-          const opened = await openDocument(pendingPath, { entry: true, forceReload: true });
-          if (opened) {
-            showToast('目录已授权，已自动打开目标文档');
-            return;
+          if (isUnderAnyRoot(pendingPath)) {
+            const opened = await openDocument(pendingPath, { entry: true, forceReload: true });
+            if (opened) {
+              showToast('目录已授权，已自动打开目标文档');
+              return;
+            }
           }
         }
 
         if (autoOpenFirst && allRoots[0] && tabsRef.current.length === 0) {
-          const firstEntries = await loadDirectory(allRoots[0].path);
+          const firstEntries = firstRootEntries ?? (await loadDirectory(allRoots[0].path));
           const firstMd = firstEntries.find((e) => !e.isDirectory && e.isMarkdown);
           if (firstMd) {
             await openDocument(firstMd.path);
@@ -471,7 +539,7 @@ export const App: React.FC = () => {
         void (async () => {
           await refreshRoots(false);
           const firstPath = result.path?.[0];
-          if (firstPath && /\.(md|markdown|mdown|mkd|mdx|txt)$/i.test(firstPath)) {
+          if (result.kind === 'file' && firstPath) {
             await openDocument(firstPath, { entry: true });
           } else if (activePathRef.current) {
             // Re-render active tab images without wiping dirty unsaved edits
@@ -484,6 +552,8 @@ export const App: React.FC = () => {
             );
           }
         })();
+      } else if (result.status === 'error') {
+        showToast('飞牛授权失败或被拒绝，请重试');
       }
     });
 
@@ -491,7 +561,11 @@ export const App: React.FC = () => {
     let lastHandledQueryPath = new URLSearchParams(window.location.search).get('path');
     const checkExternalEntryPath = () => {
       const nextPath = new URLSearchParams(window.location.search).get('path');
-      if (nextPath && nextPath !== lastHandledQueryPath) {
+      if (!nextPath) {
+        lastHandledQueryPath = null;
+        return;
+      }
+      if (nextPath !== lastHandledQueryPath) {
         lastHandledQueryPath = nextPath;
         void openDocument(nextPath, { entry: true });
       }
@@ -509,7 +583,6 @@ export const App: React.FC = () => {
             ? String((data.data as Record<string, unknown>).path)
             : null;
       if (candidate && /^\/vol[0-9]+\//.test(candidate) && /\.(md|markdown|mdown|mkd|mdx|txt)$/i.test(candidate)) {
-        lastHandledQueryPath = candidate;
         void openDocument(candidate, { entry: true });
       }
     };
@@ -559,6 +632,7 @@ export const App: React.FC = () => {
               ...tab,
               content: nextFullMarkdown,
               dirty: isTabDirty(nextFullMarkdown, tab.encoding, tab.lineEnding, tab.doc),
+              conflictDeferred: false,
             }
           : tab,
       ),
@@ -566,43 +640,79 @@ export const App: React.FC = () => {
   }, []);
 
   const saveTab = useCallback(
-    async (targetPath: string, opts?: { forceOverwrite?: boolean; silent?: boolean }) => {
+    async (
+      targetPath: string,
+      opts?: { forceOverwrite?: boolean; expectedShaOverride?: string; silent?: boolean },
+    ) => {
       const tab = tabsRef.current.find((t) => t.doc.path === targetPath);
       if (!tab) return;
+      const tabId = tab.id;
       if (!tab.doc.permissions.writable) {
         if (!opts?.silent) showToast('当前文档为只读权限，无法保存');
         return;
       }
+      if (tab.doc.hasLossyBytes && !opts?.forceOverwrite) {
+        if (opts?.silent) return;
+        const confirmed = window.confirm(
+          `当前文档按 ${tab.encoding.toUpperCase()} 解码存在无法识别的乱码字符（）。强制保存将覆盖磁盘原字节并可能造成不可逆丢字，建议先在右下角切换编码重新读取。确定仍要保存吗？`,
+        );
+        if (!confirmed) return;
+      }
 
-      if (savingPathsRef.current.has(targetPath)) {
-        // Coalesce overlapping saves for the same path instead of firing duplicate stale-SHA PUTs
-        queuedSavePathsRef.current.add(targetPath);
+      const base = tabBaselineRef.current.get(tabId);
+      const effectiveSha = opts?.expectedShaOverride ?? base?.sha256 ?? tab.doc.sha256;
+      const isActuallyDirty =
+        base
+          ? tab.content !== base.content ||
+            tab.encoding !== base.encoding ||
+            tab.lineEnding !== base.lineEnding
+          : tab.dirty;
+
+      if (!isActuallyDirty && !opts?.forceOverwrite && !opts?.expectedShaOverride) {
         return;
       }
 
-      savingPathsRef.current.add(targetPath);
+      if (savingTabIdsRef.current.has(tabId)) {
+        // Coalesce overlapping saves by immutable tabId instead of firing stale-SHA PUTs
+        queuedSaveTabIdsRef.current.add(tabId);
+        return;
+      }
+
+      savingTabIdsRef.current.add(tabId);
       const sentContent = tab.content;
       const sentEncoding = tab.encoding;
       const sentLineEnding = tab.lineEnding;
+      const origEncoding = tab.doc.encoding;
+      const sentHasBom = tab.doc.hasBom;
 
       setTabs((prev) =>
-        prev.map((t) => (t.doc.path === targetPath ? { ...t, saving: true } : t)),
+        prev.map((t) => (t.id === tabId ? { ...t, saving: true } : t)),
       );
 
       let hadConflict = false;
       try {
         const res = await api.saveFile({
-          path: targetPath,
+          path: tab.doc.path,
+          content: sentContent,
+          encoding: sentEncoding,
+          originalEncoding: origEncoding,
+          hasBom: sentHasBom,
+          lineEnding: sentLineEnding,
+          expectedSha256: effectiveSha,
+          forceOverwrite: opts?.forceOverwrite,
+        });
+
+        // Synchronously advance mutable SHA baseline BEFORE queued follow-up save can run!
+        tabBaselineRef.current.set(tabId, {
+          sha256: res.sha256,
           content: sentContent,
           encoding: sentEncoding,
           lineEnding: sentLineEnding,
-          expectedSha256: tab.doc.sha256,
-          forceOverwrite: opts?.forceOverwrite,
         });
 
         setTabs((prev) =>
           prev.map((t) => {
-            if (t.doc.path !== targetPath) return t;
+            if (t.id !== tabId) return t;
             const nextDoc: OpenedDocument = {
               ...t.doc,
               content: sentContent,
@@ -616,34 +726,48 @@ export const App: React.FC = () => {
             return {
               ...t,
               saving: false,
+              conflictDeferred: false,
               doc: nextDoc,
               dirty: isTabDirty(t.content, t.encoding, t.lineEnding, nextDoc),
             };
           }),
         );
-        setConflict((prev) => (prev?.path === targetPath ? null : prev));
-        if (!opts?.silent) showToast('已原子保存');
+        setConflict((prev) => (prev?.tabId === tabId ? null : prev));
+        if (!opts?.silent) {
+          showToast(res.atomicWrite === false ? '已安全写回（受限目录模式）' : '已原子保存');
+        }
       } catch (err) {
         setTabs((prev) =>
-          prev.map((t) => (t.doc.path === targetPath ? { ...t, saving: false } : t)),
+          prev.map((t) => (t.id === tabId ? { ...t, saving: false } : t)),
         );
         if (err instanceof ApiClientError && err.code === 'FILE_CONFLICT') {
           hadConflict = true;
-          queuedSavePathsRef.current.delete(targetPath);
-          setConflict({
-            path: targetPath,
-            payload: err.payload as unknown as ConflictPayload,
-          });
+          queuedSaveTabIdsRef.current.delete(tabId);
+          const stillOpen = tabsRef.current.find((t) => t.id === tabId);
+          if (stillOpen) {
+            setConflict({
+              tabId,
+              path: stillOpen.doc.path,
+              payload: err.payload as unknown as ConflictPayload,
+            });
+          }
           return;
         }
         showToast(err instanceof Error ? err.message : '保存失败');
       } finally {
-        savingPathsRef.current.delete(targetPath);
-        if (!hadConflict && queuedSavePathsRef.current.has(targetPath)) {
-          queuedSavePathsRef.current.delete(targetPath);
-          const latest = tabsRef.current.find((t) => t.doc.path === targetPath);
-          if (latest?.dirty) {
-            void saveTab(targetPath, { silent: true });
+        savingTabIdsRef.current.delete(tabId);
+        if (!hadConflict && queuedSaveTabIdsRef.current.has(tabId)) {
+          queuedSaveTabIdsRef.current.delete(tabId);
+          const latest = tabsRef.current.find((t) => t.id === tabId);
+          const curBase = tabBaselineRef.current.get(tabId);
+          const stillNeedsSave =
+            latest &&
+            curBase &&
+            (latest.content !== curBase.content ||
+              latest.encoding !== curBase.encoding ||
+              latest.lineEnding !== curBase.lineEnding);
+          if (latest && stillNeedsSave) {
+            void saveTab(latest.doc.path, { silent: true });
           }
         }
       }
@@ -660,37 +784,53 @@ export const App: React.FC = () => {
     [saveTab],
   );
 
-  // Auto-save debounce (2.5s after typing pauses; paused when conflict or lossy decoding warning active)
+  // Per-tab auto-save debounce (2.5s after typing pauses; survives tab switches; pauses on conflict or lossy warning)
   useEffect(() => {
-    if (
-      !autoSave ||
-      !activeTab ||
-      !activeTab.dirty ||
-      !activeTab.doc.permissions.writable ||
-      activeTab.doc.hasLossyBytes ||
-      conflict?.path === activeTab.doc.path
-    ) {
+    const timers = autoSaveTimersRef.current;
+    if (!autoSave) {
+      for (const t of timers.values()) window.clearTimeout(t);
+      timers.clear();
       return;
     }
-    const targetPath = activeTab.doc.path;
-    if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
-    autoSaveTimerRef.current = window.setTimeout(() => {
-      void saveTab(targetPath, { silent: true });
-    }, 2500);
+
+    const eligibleIds = new Set<string>();
+    for (const tab of tabs) {
+      const eligible =
+        tab.dirty &&
+        !tab.saving &&
+        tab.doc.permissions.writable &&
+        !tab.doc.hasLossyBytes &&
+        !tab.conflictDeferred &&
+        conflict?.tabId !== tab.id;
+      if (eligible) {
+        eligibleIds.add(tab.id);
+        const prevTimer = timers.get(tab.id);
+        if (prevTimer) window.clearTimeout(prevTimer);
+        const tabId = tab.id;
+        const timerId = window.setTimeout(() => {
+          timers.delete(tabId);
+          const latest = tabsRef.current.find((x) => x.id === tabId);
+          if (latest && latest.dirty && !latest.conflictDeferred) {
+            void saveTab(latest.doc.path, { silent: true });
+          }
+        }, 2500);
+        timers.set(tab.id, timerId);
+      }
+    }
+    for (const [id, t] of Array.from(timers.entries())) {
+      if (!eligibleIds.has(id)) {
+        window.clearTimeout(t);
+        timers.delete(id);
+      }
+    }
+  }, [autoSave, tabs, conflict?.tabId, saveTab]);
+
+  useEffect(() => {
     return () => {
-      if (autoSaveTimerRef.current) window.clearTimeout(autoSaveTimerRef.current);
+      for (const t of autoSaveTimersRef.current.values()) window.clearTimeout(t);
+      autoSaveTimersRef.current.clear();
     };
-  }, [
-    autoSave,
-    activeTab?.content,
-    activeTab?.encoding,
-    activeTab?.lineEnding,
-    activeTab?.dirty,
-    activeTab?.doc.path,
-    activeTab?.doc.hasLossyBytes,
-    conflict?.path,
-    saveTab,
-  ]);
+  }, []);
 
   // Derived Outline & Stats
   const outline = useMemo(
@@ -707,7 +847,7 @@ export const App: React.FC = () => {
   // Global keyboard shortcuts (exact modifiers; paused while modals are open)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (anyModalOpen) return;
+      if (anyModalOpen || e.defaultPrevented) return;
       const mod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
 
@@ -876,6 +1016,20 @@ export const App: React.FC = () => {
   };
 
   const handleRenameEntry = async (entry: DirectoryEntry) => {
+    if (entry.isSymlink) {
+      showToast('不支持直接重命名符号链接别名');
+      return;
+    }
+    const oldPrefixCheck = `${entry.path}/`;
+    const busyTab = tabsRef.current.find(
+      (t) =>
+        (t.doc.path === entry.path || (entry.isDirectory && t.doc.path.startsWith(oldPrefixCheck))) &&
+        t.saving,
+    );
+    if (busyTab) {
+      showToast('目标文档正在保存，请稍候再重命名');
+      return;
+    }
     const nextName = window.prompt('输入新名称', entry.name);
     if (!nextName || !nextName.trim() || nextName.trim() === entry.name) return;
     try {
@@ -923,6 +1077,7 @@ export const App: React.FC = () => {
       }
 
       if (entry.isDirectory) {
+        const dirsToReloadAfterRename: string[] = [];
         setTreeCache((prev) => {
           const next: Record<string, DirectoryEntry[]> = {};
           for (const [k, v] of Object.entries(prev)) {
@@ -935,10 +1090,17 @@ export const App: React.FC = () => {
         setExpandedDirs((prev) => {
           const next: Record<string, boolean> = {};
           for (const [k, v] of Object.entries(prev)) {
-            next[rewritePrefix(k)] = v;
+            const mapped = rewritePrefix(k);
+            next[mapped] = v;
+            if (v && (mapped === renamed.path || mapped.startsWith(`${renamed.path}/`))) {
+              dirsToReloadAfterRename.push(mapped);
+            }
           }
           return next;
         });
+        if (dirsToReloadAfterRename.length > 0) {
+          await Promise.all(dirsToReloadAfterRename.map((d) => loadDirectory(d)));
+        }
       }
 
       showToast(`已重命名为 ${renamed.name}`);
@@ -948,7 +1110,22 @@ export const App: React.FC = () => {
   };
 
   const handleDeleteEntry = async (entry: DirectoryEntry) => {
-    if (!window.confirm(`确定永久删除「${entry.semanticPath}」吗？此操作不可撤销。`)) return;
+    if (entry.isSymlink) {
+      showToast('不支持直接删除符号链接别名');
+      return;
+    }
+    const oldPrefixCheck = `${entry.path}/`;
+    const affectedTabs = tabsRef.current.filter(
+      (t) => t.doc.path === entry.path || (entry.isDirectory && t.doc.path.startsWith(oldPrefixCheck)),
+    );
+    if (affectedTabs.some((t) => t.saving)) {
+      showToast('目标文档正在保存，请稍候再删除');
+      return;
+    }
+    const dirtyNames = affectedTabs.filter((t) => t.dirty).map((t) => t.doc.name);
+    const extraWarn =
+      dirtyNames.length > 0 ? `\n注意：以下打开的标签页存在未保存修改将被一并丢弃：${dirtyNames.join('、')}` : '';
+    if (!window.confirm(`确定永久删除「${entry.semanticPath}」吗？此操作不可撤销。${extraWarn}`)) return;
     try {
       await api.deleteEntry(entry.path);
       const parentDir = entry.path.slice(0, entry.path.lastIndexOf('/'));
@@ -959,6 +1136,11 @@ export const App: React.FC = () => {
         p === entry.path || (entry.isDirectory && p.startsWith(oldPrefix));
 
       const remaining = tabsRef.current.filter((t) => !matchesDeleted(t.doc.path));
+      for (const removed of tabsRef.current) {
+        if (matchesDeleted(removed.doc.path)) {
+          tabBaselineRef.current.delete(removed.id);
+        }
+      }
       setTabs(remaining);
       if (activePathRef.current && matchesDeleted(activePathRef.current)) {
         setActivePath(remaining[remaining.length - 1]?.doc.path ?? null);
@@ -991,13 +1173,22 @@ export const App: React.FC = () => {
   const handleSearch = async (q: string, opts: { regex: boolean; caseSensitive: boolean }) => {
     const trimmed = q.trim();
     if (!trimmed) {
+      searchSeqRef.current += 1;
       searchAbortRef.current?.abort();
+      setSearching(false);
       setSearchHits([]);
       setSearchStats(null);
       return;
     }
 
-    const allRoots = [...userRoots, ...sharedRoots];
+    // Deduplicate overlapping roots (e.g. user root & shared root pointing to same or nested folder)
+    const rawRoots = [...userRoots, ...sharedRoots].sort((a, b) => a.path.length - b.path.length);
+    const allRoots: RootFolderItem[] = [];
+    for (const r of rawRoots) {
+      if (!allRoots.some((kept) => r.path === kept.path || r.path.startsWith(`${kept.path}/`))) {
+        allRoots.push(r);
+      }
+    }
     if (allRoots.length === 0) {
       showToast('请先授权至少一个目录再进行全文搜索');
       return;
@@ -1018,24 +1209,38 @@ export const App: React.FC = () => {
       if (mySeq !== searchSeqRef.current) return;
 
       const mergedHits: SearchHit[] = [];
+      const seenHitKeys = new Set<string>();
       let scannedFiles = 0;
       let skippedFiles = 0;
       let truncated = false;
+      let partialFailure = false;
       let firstError: string | null = null;
 
       for (const r of results) {
         if (r.status === 'fulfilled') {
-          mergedHits.push(...r.value.hits);
+          for (const h of r.value.hits) {
+            const key = `${h.path}:${h.line}:${h.column}`;
+            if (!seenHitKeys.has(key)) {
+              seenHitKeys.add(key);
+              mergedHits.push(h);
+            }
+          }
           scannedFiles += r.value.scannedFiles;
           skippedFiles += r.value.skippedFiles;
           if (r.value.truncated) truncated = true;
-        } else if (!firstError) {
-          firstError = r.reason instanceof Error ? r.reason.message : '部分目录搜索失败';
+          if (r.value.partial) partialFailure = true;
+        } else {
+          partialFailure = true;
+          if (!firstError) {
+            firstError = r.reason instanceof Error ? r.reason.message : '部分目录搜索失败';
+          }
         }
       }
 
       if (mergedHits.length === 0 && scannedFiles === 0 && firstError) {
         showToast(firstError);
+      } else if (partialFailure) {
+        showToast(firstError || '部分目录或文件权限检查失败，结果可能不完整');
       }
 
       setSearchHits(mergedHits);
@@ -1081,8 +1286,20 @@ export const App: React.FC = () => {
 
   const handleCloseTab = (targetPath: string) => {
     const tab = tabsRef.current.find((t) => t.doc.path === targetPath);
+    if (tab?.saving) {
+      showToast('文档正在保存中，请稍候再关闭');
+      return;
+    }
     if (tab?.dirty && !window.confirm(`「${tab.doc.name}」有未保存修改，确认关闭？`)) {
       return;
+    }
+    if (tab) {
+      tabBaselineRef.current.delete(tab.id);
+      const timer = autoSaveTimersRef.current.get(tab.id);
+      if (timer) {
+        window.clearTimeout(timer);
+        autoSaveTimersRef.current.delete(tab.id);
+      }
     }
     const nextTabs = tabsRef.current.filter((t) => t.doc.path !== targetPath);
     setTabs(nextTabs);
@@ -1433,7 +1650,12 @@ export const App: React.FC = () => {
               jumpSeqRef.current += 1;
               const seq = jumpSeqRef.current;
               setHeadingJump({ index: item.index, seq });
-              setSourceJump({ line: item.line, seq });
+              if (activePathRef.current) {
+                setSourceJump({ path: activePathRef.current, line: item.line, seq });
+              }
+              if (window.innerWidth <= 768) {
+                setSidebarOpen(false);
+              }
             }}
             onSearch={(q, opts) => void handleSearch(q, opts)}
             onSelectSearchHit={(hit) => void openDocument(hit.path, { jumpLine: hit.line })}
@@ -1470,18 +1692,49 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {/* Pending Unauthorized Entry Banner (auto-opens target file immediately after auth) */}
+          {/* Pending Unauthorized Entry Banner: visible even when another tab is already open */}
+          {pendingEntry && activeTab && (
+            <div className="fnos-warning-banner" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <span>
+                {pendingEntry.reason === 'ACL_DENIED'
+                  ? `无权访问「${pendingEntry.filePath.split('/').pop() || pendingEntry.filePath}」（系统 ACL 拒绝）`
+                  : `文件「${pendingEntry.filePath.split('/').pop() || pendingEntry.filePath}」所在目录尚未授权`}
+              </span>
+              <span style={{ display: 'inline-flex', gap: 6 }}>
+                {pendingEntry.reason !== 'ACL_DENIED' && pendingEntry.parentDir && (
+                  <button
+                    type="button"
+                    className="fnos-mini-btn primary"
+                    onClick={() =>
+                      void handleAuthorizePendingParentDir(
+                        pendingEntry.parentDir!,
+                        pendingEntry.semanticParentDir,
+                        'entry',
+                      )
+                    }
+                  >
+                    一键授权所在目录并打开
+                  </button>
+                )}
+                <button type="button" className="fnos-mini-btn" onClick={() => setPendingEntry(null)}>
+                  忽略
+                </button>
+              </span>
+            </div>
+          )}
           {pendingEntry && !activeTab && (
             <div className="fnos-welcome">
               <div className="fnos-welcome-card">
                 <ShieldAlert size={36} />
-                <h2>文件所在目录尚未授权</h2>
+                <h2>{pendingEntry.reason === 'ACL_DENIED' ? '当前账号无权访问该文件' : '文件所在目录尚未授权'}</h2>
                 <p>
                   文档 <code>{pendingEntry.filePath.split('/').pop() || pendingEntry.filePath}</code>{' '}
-                  所在的目录「{pendingEntry.semanticParentDir || pendingEntry.parentDir || '目标目录'}」尚未授权给应用。授权完成后将自动打开此文件。
+                  {pendingEntry.reason === 'ACL_DENIED'
+                    ? '在飞牛系统文件权限（ACL）中拒绝当前账号读取，请在飞牛文件管理器中检查该文件权限。'
+                    : `所在的目录「${pendingEntry.semanticParentDir || pendingEntry.parentDir || '目标目录'}」尚未授权给应用。授权完成后将自动打开此文件。`}
                 </p>
                 <div className="fnos-welcome-actions">
-                  {pendingEntry.parentDir && (
+                  {pendingEntry.reason !== 'ACL_DENIED' && pendingEntry.parentDir && (
                     <button
                       type="button"
                       className="fnos-btn primary"
@@ -1496,8 +1749,13 @@ export const App: React.FC = () => {
                       <FolderOpen size={15} /> 一键授权所在目录并打开
                     </button>
                   )}
-                  <button type="button" className="fnos-btn" onClick={handleAuthorizeUserFolder}>
-                    手动选择目录授权
+                  {pendingEntry.reason !== 'ACL_DENIED' && (
+                    <button type="button" className="fnos-btn" onClick={handleAuthorizeUserFolder}>
+                      手动选择目录授权
+                    </button>
+                  )}
+                  <button type="button" className="fnos-btn" onClick={() => setPendingEntry(null)}>
+                    关闭提示
                   </button>
                 </div>
               </div>
@@ -1567,7 +1825,7 @@ export const App: React.FC = () => {
                         if (syncScroll && effectiveViewMode === 'split') setWysiwygScrollRatio(ratio);
                       }}
                       externalScrollRatio={syncScroll ? sourceScrollRatio : null}
-                      jumpToLine={sourceJump}
+                      jumpToLine={sourceJump && sourceJump.path === activeTab.doc.path ? sourceJump : null}
                     />
                   </div>
                 )}
@@ -1714,11 +1972,29 @@ export const App: React.FC = () => {
 
       <HistoryModal
         open={historyOpen}
+        tabId={activeTab?.id ?? null}
         filePath={activeTab?.doc.path ?? null}
         currentContent={activeTab?.content ?? ''}
         writable={Boolean(activeTab?.doc.permissions.writable)}
-        onRestore={async (restoredText) => {
-          updateActiveContent(restoredText);
+        onRestore={async ({ tabId: targetTabId, path: targetPath, content: restoredText }) => {
+          const matched = tabsRef.current.find((t) => t.id === targetTabId && t.doc.path === targetPath);
+          if (!matched) {
+            showToast('目标标签页已关闭或变更，已取消历史恢复');
+            return;
+          }
+          setTabs((prev) =>
+            prev.map((tab) =>
+              tab.id === targetTabId && tab.doc.path === targetPath
+                ? {
+                    ...tab,
+                    content: restoredText,
+                    dirty: isTabDirty(restoredText, tab.encoding, tab.lineEnding, tab.doc),
+                    reloadRev: tab.reloadRev + 1,
+                    conflictDeferred: false,
+                  }
+                : tab,
+            ),
+          );
           showToast('已恢复历史快照内容（按 Ctrl+S 保存落盘）');
         }}
         onClose={() => setHistoryOpen(false)}
@@ -1733,32 +2009,26 @@ export const App: React.FC = () => {
         onReloadDisk={() => {
           if (!conflict) return;
           const targetPath = conflict.path;
-          const payload = conflict.payload;
-          setTabs((prev) =>
-            prev.map((t) =>
-              t.doc.path === targetPath
-                ? {
-                    ...t,
-                    content: payload.diskContent,
-                    dirty: false,
-                    doc: {
-                      ...t.doc,
-                      content: payload.diskContent,
-                      sha256: payload.diskSha256,
-                      mtimeMs: payload.diskMtimeMs,
-                    },
-                    reloadRev: t.reloadRev + 1,
-                  }
-                : t,
-            ),
-          );
           setConflict(null);
-          showToast('已加载磁盘最新版本');
+          void openDocument(targetPath, { forceReload: true }).then((ok) => {
+            if (ok) showToast('已从磁盘重新加载最新版本');
+          });
         }}
         onForceOverwrite={() => {
-          if (conflict) void saveTab(conflict.path, { forceOverwrite: true });
+          if (conflict) {
+            // Use displayed diskSha256 as conditional guard so a 3rd concurrent edit triggers a fresh compare
+            void saveTab(conflict.path, { expectedShaOverride: conflict.payload.diskSha256 });
+          }
         }}
-        onClose={() => setConflict(null)}
+        onClose={() => {
+          if (conflict) {
+            const cid = conflict.tabId;
+            setTabs((prev) =>
+              prev.map((t) => (t.id === cid ? { ...t, conflictDeferred: true } : t)),
+            );
+          }
+          setConflict(null);
+        }}
       />
 
       <CommandPalette

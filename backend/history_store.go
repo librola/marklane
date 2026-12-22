@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,6 +22,7 @@ var validHexSHA256 = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 type docHistoryIndex struct {
 	DocKey  string                `json:"docKey"`
+	DocPath string                `json:"docPath,omitempty"`
 	Entries []HistorySnapshotMeta `json:"entries"`
 }
 
@@ -143,11 +145,15 @@ func (h *HistoryStore) gcOrphanObjectsLocked(uid int64) {
 		}
 		raw, rerr := os.ReadFile(filepath.Join(h.indexDir(uid), d.Name()))
 		if rerr != nil {
-			continue
+			// Abort sweep on any unreadable index so valid blobs are never mistakenly deleted
+			log.Printf("[fnos-md-editor] abort history GC: unreadable index %s: %v", d.Name(), rerr)
+			return
 		}
 		var parsed docHistoryIndex
 		if json.Unmarshal(raw, &parsed) != nil {
-			continue
+			// Abort sweep on any corrupt index so valid blobs are never mistakenly deleted
+			log.Printf("[fnos-md-editor] abort history GC: corrupt index %s", d.Name())
+			return
 		}
 		for _, e := range parsed.Entries {
 			referenced[e.SHA256] = struct{}{}
@@ -191,6 +197,20 @@ func (h *HistoryStore) RecordSnapshot(uid int64, realFilePath, content, reason s
 	return h.recordSnapshotLocked(uid, realFilePath, content, reason)
 }
 
+func (h *HistoryStore) RecordSnapshotStrict(uid int64, realFilePath, content, reason string) (*HistorySnapshotMeta, error) {
+	if len(content) > maxSnapshotBytes {
+		return nil, newAppError(
+			http.StatusRequestEntityTooLarge,
+			"SNAPSHOT_TOO_LARGE",
+			"文档体积超过时光机单次快照 4 MiB 上限，无法创建快照",
+			map[string]any{"maxSnapshotBytes": maxSnapshotBytes},
+		)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.recordSnapshotLocked(uid, realFilePath, content, reason)
+}
+
 func (h *HistoryStore) recordSnapshotLocked(uid int64, realFilePath, content, reason string) (*HistorySnapshotMeta, error) {
 	if err := h.ensureDirs(uid); err != nil {
 		return nil, err
@@ -198,6 +218,7 @@ func (h *HistoryStore) recordSnapshotLocked(uid int64, realFilePath, content, re
 
 	digest := sha256Hex([]byte(content))
 	idx := h.readIndex(uid, realFilePath)
+	idx.DocPath = realFilePath
 
 	if reason == "auto" && len(idx.Entries) > 0 && idx.Entries[0].SHA256 == digest {
 		existing := idx.Entries[0]
@@ -245,18 +266,46 @@ func (h *HistoryStore) recordSnapshotLocked(uid int64, realFilePath, content, re
 func (h *HistoryStore) MigrateDocumentPath(uid int64, oldRealPath, newRealPath string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	// 1. Exact file migration
 	oldIdxPath := h.indexPath(uid, oldRealPath)
-	raw, err := os.ReadFile(oldIdxPath)
+	if raw, err := os.ReadFile(oldIdxPath); err == nil {
+		var parsed docHistoryIndex
+		if json.Unmarshal(raw, &parsed) == nil {
+			parsed.DocKey = sha256Hex([]byte(newRealPath))
+			parsed.DocPath = newRealPath
+			if err := h.writeIndex(uid, newRealPath, parsed); err == nil {
+				_ = os.Remove(oldIdxPath)
+			}
+		}
+	}
+
+	// 2. Descendant migration when a parent directory is renamed
+	prefix := oldRealPath + string(filepath.Separator)
+	idxEntries, err := os.ReadDir(h.indexDir(uid))
 	if err != nil {
 		return
 	}
-	var parsed docHistoryIndex
-	if json.Unmarshal(raw, &parsed) != nil {
-		return
-	}
-	parsed.DocKey = sha256Hex([]byte(newRealPath))
-	if err := h.writeIndex(uid, newRealPath, parsed); err == nil {
-		_ = os.Remove(oldIdxPath)
+	for _, d := range idxEntries {
+		if !strings.HasSuffix(d.Name(), ".json") {
+			continue
+		}
+		full := filepath.Join(h.indexDir(uid), d.Name())
+		raw, rerr := os.ReadFile(full)
+		if rerr != nil {
+			continue
+		}
+		var parsed docHistoryIndex
+		if json.Unmarshal(raw, &parsed) != nil || parsed.DocPath == "" {
+			continue
+		}
+		if strings.HasPrefix(parsed.DocPath, prefix) {
+			migratedPath := newRealPath + parsed.DocPath[len(oldRealPath):]
+			parsed.DocKey = sha256Hex([]byte(migratedPath))
+			parsed.DocPath = migratedPath
+			if werr := h.writeIndex(uid, migratedPath, parsed); werr == nil {
+				_ = os.Remove(full)
+			}
+		}
 	}
 }
 

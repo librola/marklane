@@ -36,6 +36,7 @@ export interface DirectoryEntry {
   semanticPath: string;
   isDirectory: boolean;
   isMarkdown: boolean;
+  isSymlink?: boolean;
   size: number;
   mtimeMs: number;
   writable: boolean;
@@ -48,6 +49,7 @@ export interface OpenedDocument {
   name: string;
   content: string;
   encoding: SupportedEncoding;
+  hasBom?: boolean;
   lineEnding: LineEnding;
   byteLength: number;
   mtimeMs: number;
@@ -126,9 +128,17 @@ async function requestJson<T>(
   const lang = document.documentElement.lang || navigator.language || 'zh-CN';
   const controller = new AbortController();
   const timeoutMs = init?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
-  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  let externallyAborted = false;
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
 
-  const onExternalAbort = () => controller.abort();
+  const onExternalAbort = () => {
+    externallyAborted = true;
+    controller.abort();
+  };
   if (init?.signal) {
     if (init.signal.aborted) {
       window.clearTimeout(timer);
@@ -146,15 +156,20 @@ async function requestJson<T>(
   }
 
   let res: Response;
+  let rawText: string;
   try {
     res = await fetch(`${getApiBase()}${pathWithQuery}`, {
       ...init,
       headers,
       signal: controller.signal,
     });
+    rawText = await res.text();
   } catch (err) {
-    if (controller.signal.aborted) {
-      throw new ApiClientError(0, 'TIMEOUT_OR_ABORTED', '请求超时或已取消，请稍后重试');
+    if (externallyAborted) {
+      throw new ApiClientError(0, 'ABORTED', '请求已取消');
+    }
+    if (timedOut || controller.signal.aborted) {
+      throw new ApiClientError(0, 'TIMEOUT', '请求超时，请检查 NAS 网络后重试');
     }
     throw new ApiClientError(0, 'NETWORK_ERROR', err instanceof Error ? err.message : '网络连接失败');
   } finally {
@@ -162,7 +177,6 @@ async function requestJson<T>(
     init?.signal?.removeEventListener('abort', onExternalAbort);
   }
 
-  const rawText = await res.text();
   let data: Record<string, unknown> | null = null;
   if (rawText.trim()) {
     try {
@@ -235,11 +249,21 @@ export const api = {
     path: string;
     content: string;
     encoding: SupportedEncoding;
+    originalEncoding?: SupportedEncoding;
+    hasBom?: boolean;
     lineEnding: LineEnding;
     expectedSha256?: string;
     forceOverwrite?: boolean;
   }) =>
-    requestJson<{ ok: boolean; path: string; sha256: string; byteLength: number; mtimeMs: number }>(
+    requestJson<{
+      ok: boolean;
+      path: string;
+      sha256: string;
+      byteLength: number;
+      mtimeMs: number;
+      atomicWrite?: boolean;
+      snapshotRecorded?: boolean;
+    }>(
       '/file',
       {
         method: 'PUT',
@@ -294,6 +318,7 @@ export const api = {
       scannedFiles: number;
       skippedFiles: number;
       truncated: boolean;
+      partial?: boolean;
     }>(`/search?${qs.toString()}`, { signal, timeoutMs: 45_000 });
   },
 

@@ -8,19 +8,17 @@ const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const fpkTemplateDir = path.join(rootDir, 'fpk');
 const backendDir = path.join(rootDir, 'backend');
 const forceNoSign = process.argv.includes('--nosign');
+const validateOnly = process.argv.includes('--validate-only');
 
 const manifestRaw = fs.readFileSync(path.join(fpkTemplateDir, 'manifest'), 'utf8');
 const appVersion = (/^version=(.+)$/m.exec(manifestRaw)?.[1] ?? '1.0.0').trim();
 
-const TARGETS = [
-  { platform: 'x86', goarch: 'amd64', outName: `fnos-md-editor-${appVersion}-x86.fpk` },
-  { platform: 'arm', goarch: 'arm64', outName: `fnos-md-editor-${appVersion}-arm.fpk` },
-];
-
 function run(cmd, args, opts = {}) {
   const res = spawnSync(cmd, args, { stdio: 'inherit', cwd: rootDir, ...opts });
   if (res.status !== 0) {
-    process.exit(res.status ?? 1);
+    const err = new Error(`Command failed (${res.status ?? 1}): ${cmd} ${args.join(' ')}`);
+    err.exitCode = res.status ?? 1;
+    throw err;
   }
 }
 
@@ -67,12 +65,25 @@ for (const script of lifecycleScripts) {
 }
 
 const fnpackBin = findFnpack();
+if (!fnpackBin && !validateOnly) {
+  console.error(
+    'Error: fnpack 1.3.4+ not found in PATH (~/.local/bin/fnpack, /usr/local/bin/fnpack). ' +
+      'Install from https://developer.fnnas.com/docs/cli/fnpack/ or pass --validate-only.',
+  );
+  process.exit(1);
+}
 let hasCert = false;
 if (fnpackBin) {
   const certCheck = spawnSync(fnpackBin, ['cert', 'status'], { encoding: 'utf8' });
   hasCert =
     certCheck.status === 0 && !/not configured/i.test(certCheck.stdout + certCheck.stderr);
 }
+const isSigned = hasCert && !forceNoSign;
+const suffix = isSigned ? '' : '-unsigned';
+const TARGETS = [
+  { platform: 'x86', goarch: 'amd64', outName: `fnos-md-editor-${appVersion}-x86${suffix}.fpk` },
+  { platform: 'arm', goarch: 'arm64', outName: `fnos-md-editor-${appVersion}-arm${suffix}.fpk` },
+];
 
 function normalizePermissions(dir) {
   const entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -141,7 +152,7 @@ try {
     // Run fnOS heuristic validator against this exact staged arch directory
     run('python3', ['scripts/validate-fnos.py', stageDir]);
 
-    if (!fnpackBin) {
+    if (!fnpackBin || validateOnly) {
       continue;
     }
 
@@ -150,7 +161,7 @@ try {
     fs.mkdirSync(workOutDir, { recursive: true });
 
     const packArgs = ['build', '--directory', stageDir];
-    if (!hasCert || forceNoSign) {
+    if (!isSigned) {
       packArgs.push('--nosign');
     }
     run(fnpackBin, packArgs, { cwd: workOutDir });
@@ -160,26 +171,30 @@ try {
     fs.copyFileSync(generatedFpk, finalDest);
     const fpkStat = fs.statSync(finalDest);
     console.log(
-      `Ready: ${target.outName} (${(fpkStat.size / (1024 * 1024)).toFixed(2)} MB, ${hasCert && !forceNoSign ? 'SIGNED' : 'UNSIGNED debug'})`,
+      `Ready: ${target.outName} (${(fpkStat.size / (1024 * 1024)).toFixed(2)} MB, ${isSigned ? 'SIGNED' : 'UNSIGNED debug'})`,
     );
   }
 
-  // Prune older fnos-md-editor-*.fpk archives after all new targets succeed
-  if (fnpackBin) {
+  // Prune only older versioned build outputs of the same signing tier
+  if (fnpackBin && !validateOnly) {
     const expectedNames = new Set(TARGETS.map((t) => t.outName));
+    const versionedPattern = isSigned
+      ? /^fnos-md-editor-\d+\.\d+\.\d+-(x86|arm)(-unsigned)?\.fpk$/
+      : /^fnos-md-editor-\d+\.\d+\.\d+-(x86|arm)-unsigned\.fpk$/;
     for (const file of fs.readdirSync(rootDir)) {
-      if (/^fnos-md-editor-.*\.fpk$/.test(file) && !expectedNames.has(file)) {
+      if (versionedPattern.test(file) && !expectedNames.has(file)) {
         fs.rmSync(path.join(rootDir, file), { force: true });
         console.log(`Removed old package: ${file}`);
       }
     }
   }
+} catch (err) {
+  console.error(err instanceof Error ? err.message : err);
+  process.exitCode = typeof err?.exitCode === 'number' ? err.exitCode : 1;
 } finally {
   fs.rmSync(stageBase, { recursive: true, force: true });
 }
 
-if (!fnpackBin) {
-  console.log('\nInstall fnpack 1.3.4+ from https://developer.fnnas.com/docs/cli/fnpack/ to generate .fpk files.');
-} else if (!hasCert || forceNoSign) {
+if (!process.exitCode && !validateOnly && !isSigned) {
   console.log('\n[NOTE] Built UNSIGNED debug .fpk files (local testing only; import developer cert before store submission).');
 }

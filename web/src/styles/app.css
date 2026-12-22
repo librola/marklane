@@ -509,6 +509,9 @@ body,
 .fnos-tree-row:hover .fnos-tree-actions {
   display: inline-flex;
 }
+.fnos-tree-row:focus-within .fnos-tree-actions {
+  display: inline-flex;
+}
 @media (hover: none) {
   .fnos-tree-row .fnos-tree-actions {
     display: inline-flex;
@@ -1789,6 +1792,10 @@ body,
   .fnos-muya-host .mu-container,
   .fnos-muya-host .mu-container .katex {
     color: #111827 !important;
+  }
+  .fnos-wysiwyg-scroll.focus-mode .fnos-muya-host .mu-container > *,
+  .fnos-wysiwyg-scroll.focus-mode .fnos-muya-host .mu-container * {
+    opacity: 1 !important;
   }
 }
 

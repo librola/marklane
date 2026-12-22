@@ -1,14 +1,15 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import DiffMatchPatch from 'diff-match-patch';
 import { History, RotateCcw, Save, X } from 'lucide-react';
 import { api, type HistorySnapshotMeta } from '../api/client';
 
 export interface HistoryModalProps {
   open: boolean;
+  tabId: string | null;
   filePath: string | null;
   currentContent: string;
   writable: boolean;
-  onRestore: (content: string) => Promise<void>;
+  onRestore: (target: { tabId: string; path: string; content: string }) => Promise<void>;
   onClose: () => void;
   onToast: (msg: string) => void;
 }
@@ -24,6 +25,7 @@ const MAX_DIFF_CHARS = 180_000;
 
 export const HistoryModal: React.FC<HistoryModalProps> = ({
   open,
+  tabId,
   filePath,
   currentContent,
   writable,
@@ -42,12 +44,14 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
   const [contentLoading, setContentLoading] = useState(false);
   const [contentError, setContentError] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(false);
+  const listGenRef = useRef(0);
 
-  const loadList = async () => {
-    if (!filePath) return;
+  const loadList = async (targetPath: string) => {
+    const gen = ++listGenRef.current;
     setLoading(true);
     try {
-      const res = await api.listHistory(filePath);
+      const res = await api.listHistory(targetPath);
+      if (gen !== listGenRef.current) return;
       setSnapshots(res.snapshots);
       if (res.snapshots[0]) {
         setSelectedId(res.snapshots[0].id);
@@ -56,34 +60,38 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
         setLoadedSnap(null);
       }
     } catch {
+      if (gen !== listGenRef.current) return;
+      setSnapshots([]);
       onToast('读取本地时光机失败');
     } finally {
-      setLoading(false);
+      if (gen === listGenRef.current) setLoading(false);
     }
   };
 
   useEffect(() => {
     if (!open) {
+      listGenRef.current += 1;
       setLoadedSnap(null);
       setContentError(null);
       return;
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !restoring) {
         e.stopPropagation();
         onClose();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open, restoring, onClose]);
 
   useEffect(() => {
+    setSnapshots([]);
     setLoadedSnap(null);
     setContentError(null);
     setSelectedId(null);
     if (open && filePath) {
-      void loadList();
+      void loadList(filePath);
     }
   }, [open, filePath]);
 
@@ -132,22 +140,45 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
   if (!open) return null;
 
   const handleManualSnapshot = async () => {
-    if (!filePath || !writable) return;
+    if (!filePath || !writable || restoring) return;
+    const snapPath = filePath;
     try {
-      await api.createSnapshot(filePath, currentContent, 'manual');
+      const res = await api.createSnapshot(snapPath, currentContent, 'manual');
+      if (!res.snapshot) {
+        onToast('当前文档超过时光机单次快照 4 MiB 上限，未创建快照');
+        return;
+      }
       onToast('已创建手动历史快照');
-      await loadList();
+      await loadList(snapPath);
     } catch (err) {
       onToast(err instanceof Error ? err.message : '创建快照失败');
     }
   };
 
   const handleRestore = async () => {
-    if (!isSelectedLoaded || !loadedSnap || !filePath || restoring) return;
+    if (!isSelectedLoaded || !loadedSnap || !filePath || !tabId || restoring) return;
+    const capturedTabId = tabId;
+    const capturedPath = filePath;
+    const capturedContent = loadedSnap.content;
     setRestoring(true);
     try {
-      await api.createSnapshot(filePath, currentContent, 'pre-restore').catch(() => undefined);
-      await onRestore(loadedSnap.content);
+      let backupOk = false;
+      try {
+        const backupRes = await api.createSnapshot(capturedPath, currentContent, 'pre-restore');
+        backupOk = Boolean(backupRes.snapshot);
+      } catch (backupErr) {
+        const msg = backupErr instanceof Error ? backupErr.message : '备份失败';
+        if (!window.confirm(`恢复前自动备份失败（${msg}）。继续恢复将覆盖当前未保存草稿且无法从时光机撤回，确定继续吗？`)) {
+          return;
+        }
+        backupOk = true;
+      }
+      if (!backupOk) {
+        if (!window.confirm('当前正文超过 4 MiB 时光机备份上限，无法生成恢复前备份。确定仍要恢复历史版本吗？')) {
+          return;
+        }
+      }
+      await onRestore({ tabId: capturedTabId, path: capturedPath, content: capturedContent });
       onClose();
     } catch (err) {
       onToast(err instanceof Error ? err.message : '恢复快照失败');
@@ -157,7 +188,7 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
   };
 
   return (
-    <div className="fnos-modal-backdrop" onClick={onClose}>
+    <div className="fnos-modal-backdrop" onClick={() => !restoring && onClose()}>
       <div className="fnos-modal large" onClick={(e) => e.stopPropagation()}>
         <div className="fnos-modal-header">
           <div className="fnos-modal-title">
@@ -175,7 +206,13 @@ export const HistoryModal: React.FC<HistoryModalProps> = ({
                 <Save size={13} /> 记录当前快照
               </button>
             )}
-            <button type="button" className="fnos-icon-btn" onClick={onClose} aria-label="关闭">
+            <button
+              type="button"
+              className="fnos-icon-btn"
+              disabled={restoring}
+              onClick={onClose}
+              aria-label="关闭"
+            >
               <X size={16} />
             </button>
           </div>

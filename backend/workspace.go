@@ -99,6 +99,7 @@ func listDirectoryEntries(
 		name     string
 		realPath string
 		isDir    bool
+		isSym    bool
 		size     int64
 		mtimeMs  int64
 	}
@@ -144,6 +145,7 @@ func listDirectoryEntries(
 				name:     name,
 				realPath: real,
 				isDir:    rst.IsDir(),
+				isSym:    true,
 				size:     rst.Size(),
 				mtimeMs:  rst.ModTime().UnixMilli(),
 			})
@@ -202,6 +204,7 @@ func listDirectoryEntries(
 			SemanticPath: semanticMap[c.realPath],
 			IsDirectory:  c.isDir,
 			IsMarkdown:   !c.isDir,
+			IsSymlink:    c.isSym,
 			Size:         c.size,
 			MtimeMs:      c.mtimeMs,
 			Writable:     acl.Writable,
@@ -223,6 +226,7 @@ type SearchWorkspaceResult struct {
 	ScannedFiles int         `json:"scannedFiles"`
 	SkippedFiles int         `json:"skippedFiles"`
 	Truncated    bool        `json:"truncated"`
+	Partial      bool        `json:"partial,omitempty"`
 }
 
 func searchWorkspaceFiles(
@@ -331,7 +335,10 @@ func searchWorkspaceFiles(
 
 		if len(fileBatch) > 0 && ctx.Err() == nil {
 			acls, aclErr := trimAPI.CheckUserACL(uid, fileBatch)
-			if aclErr == nil {
+			if aclErr != nil {
+				res.Partial = true
+				res.SkippedFiles += len(fileBatch)
+			} else {
 				readable := make(map[string]bool, len(acls))
 				for _, a := range acls {
 					if a.Readable {
@@ -385,7 +392,9 @@ func searchWorkspaceFiles(
 		// Verify user read ACL on subdirectories BEFORE recursing
 		if len(subDirCandidates) > 0 && ctx.Err() == nil {
 			dirACLs, dErr := trimAPI.CheckUserACL(uid, subDirCandidates)
-			if dErr == nil {
+			if dErr != nil {
+				res.Partial = true
+			} else {
 				readableDir := make(map[string]bool, len(dirACLs))
 				for _, a := range dirACLs {
 					if a.Readable {

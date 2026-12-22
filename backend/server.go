@@ -458,6 +458,7 @@ func (s *AppServer) routeAPI(
 			"name":             filepath.Base(authRes.RealPath),
 			"content":          doc.Content,
 			"encoding":         doc.Encoding,
+			"hasBom":           doc.HasBOM,
 			"lineEnding":       doc.LineEnding,
 			"byteLength":       doc.ByteLength,
 			"mtimeMs":          doc.MtimeMs,
@@ -475,12 +476,14 @@ func (s *AppServer) routeAPI(
 
 	case subPath == "/api/file" && r.Method == http.MethodPut:
 		var body struct {
-			Path           string  `json:"path"`
-			Content        *string `json:"content"`
-			Encoding       string  `json:"encoding"`
-			LineEnding     string  `json:"lineEnding"`
-			ExpectedSHA256 string  `json:"expectedSha256"`
-			ForceOverwrite bool    `json:"forceOverwrite"`
+			Path             string  `json:"path"`
+			Content          *string `json:"content"`
+			Encoding         string  `json:"encoding"`
+			OriginalEncoding string  `json:"originalEncoding"`
+			HasBOM           *bool   `json:"hasBom"`
+			LineEnding       string  `json:"lineEnding"`
+			ExpectedSHA256   string  `json:"expectedSha256"`
+			ForceOverwrite   bool    `json:"forceOverwrite"`
 		}
 		if err := readJSONBody(r, &body); err != nil {
 			return err
@@ -511,34 +514,51 @@ func (s *AppServer) routeAPI(
 			return err
 		}
 
+		snapshotRecorded := false
+		recoveryDir := filepath.Join(s.cfg.TmpDir, "recovery")
+		if s.cfg.TmpDir == "" {
+			recoveryDir = filepath.Join(s.cfg.DataDir, "recovery")
+		}
+
 		saved, err := atomicSaveDocumentFile(AtomicSaveOptions{
 			RealPath:         authRes.RealPath,
 			Content:          *body.Content,
 			Encoding:         enc,
+			OriginalEncoding: body.OriginalEncoding,
+			HasBOM:           body.HasBOM,
 			LineEnding:       le,
 			ExpectedSHA256:   body.ExpectedSHA256,
 			ForceOverwrite:   body.ForceOverwrite,
 			WithinFolderRoot: authRes.WithinFolderRoot,
+			RecoveryDir:      recoveryDir,
+			OnCommitted: func(prevBuf []byte) {
+				if len(prevBuf) > 0 {
+					prevEnc := ""
+					if isSupportedEncoding(body.OriginalEncoding) {
+						prevEnc = body.OriginalEncoding
+					}
+					prev := decodeDocumentBuffer(prevBuf, prevEnc)
+					if prev.Content != *body.Content {
+						_, _ = s.historyStore.RecordSnapshot(user.UID, authRes.RealPath, prev.Content, "auto")
+					}
+				}
+				if meta, serr := s.historyStore.RecordSnapshot(user.UID, authRes.RealPath, *body.Content, "auto"); serr == nil && meta != nil {
+					snapshotRecorded = true
+				}
+			},
 		})
 		if err != nil {
 			return err
 		}
 
-		if len(saved.PreviousBuffer) > 0 {
-			// Auto-detect original disk encoding so encoding switches never corrupt snapshots
-			prev := decodeDocumentBuffer(saved.PreviousBuffer, "")
-			if prev.Content != *body.Content {
-				_, _ = s.historyStore.RecordSnapshot(user.UID, authRes.RealPath, prev.Content, "auto")
-			}
-		}
-		_, _ = s.historyStore.RecordSnapshot(user.UID, authRes.RealPath, *body.Content, "auto")
-
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":         true,
-			"path":       authRes.RealPath,
-			"sha256":     saved.SHA256,
-			"byteLength": saved.ByteLength,
-			"mtimeMs":    saved.MtimeMs,
+			"ok":               true,
+			"path":             authRes.RealPath,
+			"sha256":           saved.SHA256,
+			"byteLength":       saved.ByteLength,
+			"mtimeMs":          saved.MtimeMs,
+			"atomicWrite":      saved.AtomicWrite,
+			"snapshotRecorded": snapshotRecorded,
 		})
 		return nil
 
@@ -630,6 +650,16 @@ func (s *AppServer) routeAPI(
 		}
 		if !authRes.ACL.Deletable {
 			return newAppError(http.StatusForbidden, "ACL_DENIED", "当前用户无权移动或重命名该条目", nil)
+		}
+		if st, serr := os.Lstat(authRes.RealPath); serr == nil && st.Mode().IsRegular() {
+			if !isMarkdownFilename(safeName) {
+				return newAppError(
+					http.StatusBadRequest,
+					"UNSUPPORTED_EXTENSION",
+					"文件名必须保留受支持的文档后缀（.md / .markdown / .mdown / .mkd / .mdx / .txt）",
+					nil,
+				)
+			}
 		}
 		_, targetPath, err := s.guard.AuthorizeNewChildPath(user.UID, filepath.Dir(authRes.RealPath), safeName)
 		if err != nil {
@@ -787,7 +817,7 @@ func (s *AppServer) routeAPI(
 		if err != nil {
 			return err
 		}
-		meta, err := s.historyStore.RecordSnapshot(user.UID, authRes.RealPath, body.Content, reason)
+		meta, err := s.historyStore.RecordSnapshotStrict(user.UID, authRes.RealPath, body.Content, reason)
 		if err != nil {
 			return err
 		}

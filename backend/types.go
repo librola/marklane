@@ -44,6 +44,7 @@ type DirectoryEntry struct {
 	SemanticPath string `json:"semanticPath"`
 	IsDirectory  bool   `json:"isDirectory"`
 	IsMarkdown   bool   `json:"isMarkdown"`
+	IsSymlink    bool   `json:"isSymlink"`
 	Size         int64  `json:"size"`
 	MtimeMs      int64  `json:"mtimeMs"`
 	Writable     bool   `json:"writable"`

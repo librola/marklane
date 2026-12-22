@@ -78,7 +78,7 @@ export const ConflictModal: React.FC<ConflictModalProps> = ({
             disabled={busy}
             onClick={onForceOverwrite}
           >
-            <Save size={14} /> {busy ? '正在覆盖…' : '以我的草稿覆盖磁盘（旧版将留存时光机）'}
+            <Save size={14} /> {busy ? '正在覆盖…' : '以我的草稿覆盖磁盘（≤4 MiB 自动留存时光机）'}
           </button>
         </div>
       </div>

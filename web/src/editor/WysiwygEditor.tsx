@@ -470,9 +470,10 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
     };
 
     let lastPostEditSel: SelectionSnap | null = null;
+    let isImeComposing = false;
 
     const syncHistoryPreEditSelection = (forceCutoff: boolean) => {
-      if (disposed || !editableRef.current) return;
+      if (disposed || !editableRef.current || isImeComposing) return;
       const editorAny = muya.editor as unknown as {
         history?: MuyaHistoryInternal;
         jsonState?: MuyaJsonStateInternal;
@@ -488,6 +489,16 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
       if (forceCutoff) {
         history.cutoff?.();
       }
+    };
+
+    const handleCompositionStart = () => {
+      if (!editableRef.current) return;
+      syncHistoryPreEditSelection(true);
+      isImeComposing = true;
+    };
+
+    const handleCompositionEnd = () => {
+      isImeComposing = false;
     };
 
     const handleMouseUp = () => {
@@ -547,12 +558,14 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
         const activeBlock = muya.editor?.activeContentBlock as unknown as {
           blockName?: string;
           text?: string;
+          domNode?: HTMLElement | null;
           getCursor?: () => { start: { offset: number }; end: { offset: number } } | null;
           setCursor?: (start: number, end: number, needUpdate?: boolean) => void;
         } | null;
 
         const isProseBlock =
           activeBlock &&
+          activeBlock.domNode?.isConnected &&
           typeof activeBlock.text === 'string' &&
           typeof activeBlock.setCursor === 'function' &&
           activeBlock.blockName !== 'codeblock.content' &&
@@ -560,8 +573,15 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
 
         if (isProseBlock) {
           const cursor = activeBlock.getCursor?.();
-          const startOff = cursor?.start?.offset ?? activeBlock.text!.length;
-          const endOff = cursor?.end?.offset ?? startOff;
+          let startOff = cursor?.start?.offset ?? activeBlock.text!.length;
+          let endOff = cursor?.end?.offset ?? startOff;
+          // Protect ATX heading prefix ("# ", "## ", ...) so image is never inserted before "#"
+          if (activeBlock.blockName === 'atxheading.content') {
+            const m = activeBlock.text!.match(/^#{1,6}\s+/);
+            const minOff = m ? m[0].length : 0;
+            if (startOff < minOff) startOff = minOff;
+            if (endOff < startOff) endOff = startOff;
+          }
           activeBlock.text =
             activeBlock.text!.slice(0, startOff) + imgMd + activeBlock.text!.slice(endOff);
           const nextPos = startOff + imgMd.length;
@@ -617,6 +637,8 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
         event.stopPropagation();
         return;
       }
+      // Never record mid-IME composition offsets (prevents IndexSizeError on Cmd/Ctrl+Z)
+      if (isImeComposing || event.isComposing) return;
       const cur = snapshotMuyaSelection();
       if (cur && !isSameSelection(cur, lastPostEditSel)) {
         syncHistoryPreEditSelection(true);
@@ -630,7 +652,7 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
 
     const handleKeyDownCapture = (event: KeyboardEvent) => {
       // Never interfere with IME composition or native <input>/<textarea> controls (e.g. image URL box)
-      if (event.isComposing || event.keyCode === 229) return;
+      if (isImeComposing || event.isComposing || event.keyCode === 229) return;
       const targetEl = event.target as HTMLElement | null;
       if (targetEl && (targetEl.tagName === 'INPUT' || targetEl.tagName === 'TEXTAREA')) {
         return;
@@ -667,6 +689,22 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
         return;
       }
 
+      // Snapshot pre-edit cursor before Muya's keydown-only mutations (Enter/Backspace/Delete/Tab)
+      if (
+        !mod &&
+        (event.key === 'Enter' || event.key === 'Backspace' || event.key === 'Delete' || event.key === 'Tab')
+      ) {
+        const cur = snapshotMuyaSelection();
+        if (cur && !isSameSelection(cur, lastPostEditSel)) {
+          syncHistoryPreEditSelection(true);
+        } else {
+          const history = (muya.editor as unknown as { history?: MuyaHistoryInternal })?.history;
+          if (history && (!history._selectionStack || history._selectionStack.length === 0)) {
+            syncHistoryPreEditSelection(false);
+          }
+        }
+      }
+
       if (!action) return;
 
       if (action.type === 'undo') {
@@ -699,6 +737,8 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
 
       const activeBlock = muya.editor?.activeContentBlock as unknown as {
         blockName?: string;
+        text?: string;
+        domNode?: HTMLElement | null;
         parent?: { blockName?: string; parent?: { blockName?: string } };
         format?: (type: string) => void;
       } | null;
@@ -722,22 +762,79 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
             };
           };
         })._uiPlugins?.frontMenu;
-        if (!frontMenu || typeof frontMenu.selectItem !== 'function' || !activeBlock) return;
-
-        let targetBlock: { blockName?: string; parent?: unknown } | null =
-          (activeBlock.parent as { blockName?: string; parent?: unknown } | null) ?? null;
-        while (
-          targetBlock &&
-          targetBlock.blockName &&
-          !['paragraph', 'atx-heading', 'order-list', 'bullet-list', 'task-list', 'block-quote'].includes(
-            targetBlock.blockName,
-          ) &&
-          targetBlock.parent &&
-          (targetBlock.parent as { blockName?: string }).blockName !== 'scrollpage'
+        if (
+          !frontMenu ||
+          typeof frontMenu.selectItem !== 'function' ||
+          !activeBlock ||
+          !activeBlock.domNode?.isConnected
         ) {
-          targetBlock = targetBlock.parent as { blockName?: string; parent?: unknown };
+          return;
+        }
+
+        const isTemplateReplacement =
+          action.label === 'code-block' ||
+          action.label === 'math-block' ||
+          action.label === 'table' ||
+          action.label === 'thematic-break';
+
+        // Never destroy existing text with Muya's blank template replacement blocks
+        if (isTemplateReplacement && typeof activeBlock.text === 'string' && activeBlock.text.trim() !== '') {
+          return;
+        }
+
+        type BlockLike = { blockName?: string; parent?: BlockLike | null };
+        let targetBlock: BlockLike | null = (activeBlock.parent as BlockLike | null) ?? null;
+
+        if (action.label === 'duplicate') {
+          while (
+            targetBlock &&
+            targetBlock.parent &&
+            targetBlock.parent.blockName !== 'scrollpage' &&
+            targetBlock.blockName !== 'list-item' &&
+            targetBlock.blockName !== 'task-list-item'
+          ) {
+            targetBlock = targetBlock.parent;
+          }
+        } else if (
+          action.label === 'bullet-list' ||
+          action.label === 'order-list' ||
+          action.label === 'task-list'
+        ) {
+          let probe: BlockLike | null = targetBlock;
+          while (probe && probe.blockName !== 'scrollpage') {
+            if (
+              probe.blockName === 'bullet-list' ||
+              probe.blockName === 'order-list' ||
+              probe.blockName === 'task-list'
+            ) {
+              targetBlock = probe;
+              break;
+            }
+            probe = probe.parent ?? null;
+          }
+        } else {
+          while (
+            targetBlock &&
+            targetBlock.blockName &&
+            !['paragraph', 'atx-heading', 'order-list', 'bullet-list', 'task-list', 'block-quote'].includes(
+              targetBlock.blockName,
+            ) &&
+            targetBlock.parent &&
+            targetBlock.parent.blockName !== 'scrollpage'
+          ) {
+            targetBlock = targetBlock.parent;
+          }
         }
         if (!targetBlock) return;
+
+        if (
+          action.label !== 'duplicate' &&
+          targetBlock.blockName === 'paragraph' &&
+          targetBlock.parent &&
+          (targetBlock.parent.blockName === 'list-item' || targetBlock.parent.blockName === 'task-list-item')
+        ) {
+          return;
+        }
 
         if (
           action.label !== 'duplicate' &&
@@ -783,8 +880,10 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
 
       if (!editableRef.current) {
         if (
+          target === muya.domNode ||
+          target.classList.contains('mu-container') ||
           target.closest(
-            '.mu-task-list-checkbox, .mu-image-icon-close, .mu-image-icon-success, .mu-image-icon-fail',
+            '.mu-task-list-checkbox, .mu-image-icon-close, .mu-image-icon-success, .mu-image-icon-fail, .mu-inline-image, img',
           )
         ) {
           event.preventDefault();
@@ -810,6 +909,8 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
     muya.domNode.addEventListener('cut', handleCut, true);
     muya.domNode.addEventListener('beforeinput', handleBeforeInput as EventListener, true);
     muya.domNode.addEventListener('keydown', handleKeyDownCapture, true);
+    muya.domNode.addEventListener('compositionstart', handleCompositionStart, true);
+    muya.domNode.addEventListener('compositionend', handleCompositionEnd, true);
     muya.domNode.addEventListener('mouseup', handleMouseUp, true);
     muya.domNode.addEventListener('keyup', handleNavKeyUp, true);
     muya.domNode.addEventListener('dragover', handleDragOver, true);
@@ -825,6 +926,8 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
       muya.domNode.removeEventListener('cut', handleCut, true);
       muya.domNode.removeEventListener('beforeinput', handleBeforeInput as EventListener, true);
       muya.domNode.removeEventListener('keydown', handleKeyDownCapture, true);
+      muya.domNode.removeEventListener('compositionstart', handleCompositionStart, true);
+      muya.domNode.removeEventListener('compositionend', handleCompositionEnd, true);
       muya.domNode.removeEventListener('mouseup', handleMouseUp, true);
       muya.domNode.removeEventListener('keyup', handleNavKeyUp, true);
       muya.domNode.removeEventListener('dragover', handleDragOver, true);

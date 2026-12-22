@@ -66,7 +66,7 @@ async function inlineLocalImagesInHtml(html: string, docPath: string | null): Pr
         const res = await fetch(proxyUrl);
         if (!res.ok) return;
         const blob = await res.blob();
-        if (blob.size <= 5 * 1024 * 1024) {
+        if (blob.size <= 15 * 1024 * 1024) {
           img.setAttribute('src', await blobToDataUrl(blob));
         }
       } catch {
@@ -101,7 +101,11 @@ export async function renderMarkdownToCleanHtml(
       frontMatter: false,
     });
     if (rendered && rendered.trim()) {
-      html = DOMPurify.sanitize(rendered, EXPORT_PURIFY_CONFIG);
+      const normalizedRendered = rendered.replace(
+        /(<img\b[^>]*?\bsrc=["'])file:\/\/([^"']+)(["'])/gi,
+        '$1$2$3',
+      );
+      html = DOMPurify.sanitize(normalizedRendered, EXPORT_PURIFY_CONFIG);
     }
   } catch {
     // Fall back to markdown-it in non-DOM environments
@@ -299,7 +303,7 @@ export async function exportWordDocx(markdown: string, title: string): Promise<v
           linkRuns = [];
           break;
         case 'link_close': {
-          if (linkHref && /^https?:\/\//i.test(linkHref) && linkRuns.length > 0) {
+          if (linkHref && /^(?:https?:\/\/|mailto:)/i.test(linkHref) && linkRuns.length > 0) {
             out.push(new docx.ExternalHyperlink({ link: linkHref, children: linkRuns }));
           } else {
             out.push(...linkRuns);
@@ -354,7 +358,7 @@ export async function exportWordDocx(markdown: string, title: string): Promise<v
   };
 
   const children: Array<InstanceType<typeof docx.Paragraph> | InstanceType<typeof docx.Table>> = [];
-  const listStack: Array<{ type: 'bullet' | 'ordered'; counter: number }> = [];
+  const listStack: Array<{ type: 'bullet' | 'ordered'; counter: number; itemFirstPara: boolean }> = [];
   let blockquoteDepth = 0;
 
   const headingLevels = [
@@ -378,16 +382,29 @@ export async function exportWordDocx(markdown: string, title: string): Promise<v
       continue;
     }
     if (tok.type === 'bullet_list_open') {
-      listStack.push({ type: 'bullet', counter: 0 });
+      listStack.push({ type: 'bullet', counter: 0, itemFirstPara: false });
       continue;
     }
     if (tok.type === 'ordered_list_open') {
       const start = Number(tok.attrGet('start') || 1) - 1;
-      listStack.push({ type: 'ordered', counter: Number.isFinite(start) ? start : 0 });
+      listStack.push({ type: 'ordered', counter: Number.isFinite(start) ? start : 0, itemFirstPara: false });
       continue;
     }
     if (tok.type === 'bullet_list_close' || tok.type === 'ordered_list_close') {
       listStack.pop();
+      continue;
+    }
+    if (tok.type === 'list_item_open') {
+      const top = listStack[listStack.length - 1];
+      if (top) {
+        if (top.type === 'ordered') top.counter += 1;
+        top.itemFirstPara = true;
+      }
+      continue;
+    }
+    if (tok.type === 'list_item_close') {
+      const top = listStack[listStack.length - 1];
+      if (top) top.itemFirstPara = false;
       continue;
     }
     if (tok.type === 'hr') {
@@ -434,31 +451,69 @@ export async function exportWordDocx(markdown: string, title: string): Promise<v
     }
     if (tok.type === 'paragraph_open') {
       const inlineTok = tokens[i + 1];
-      const runs = inlineTok?.children ? convertInlineTokens(inlineTok.children) : [new docx.TextRun({ text: '' })];
+      const rawChildren = inlineTok?.children ?? [];
       const listTop = listStack[listStack.length - 1];
+      const isFirstInItem = Boolean(listTop?.itemFirstPara);
+      if (listTop) listTop.itemFirstPara = false;
+      let taskPrefix: string | null = null;
+      let effectiveChildren = rawChildren;
+      if (listTop?.type === 'bullet' && isFirstInItem && rawChildren[0]?.type === 'text') {
+        const m = rawChildren[0].content.match(/^\[([ xX])\]\s+/);
+        if (m) {
+          taskPrefix = m[1]!.toLowerCase() === 'x' ? '☑ ' : '☐ ';
+          const strippedFirst = Object.assign(
+            Object.create(Object.getPrototypeOf(rawChildren[0])),
+            rawChildren[0],
+            { content: rawChildren[0].content.slice(m[0].length) },
+          ) as (typeof rawChildren)[number];
+          effectiveChildren = [strippedFirst, ...rawChildren.slice(1)];
+        }
+      }
+      const runs = effectiveChildren.length
+        ? convertInlineTokens(effectiveChildren)
+        : [new docx.TextRun({ text: '' })];
       const indentLevel = Math.max(0, listStack.length - 1);
+      const quoteIndent = blockquoteDepth * 420;
+      const quoteShading = blockquoteDepth > 0 ? { fill: 'F8FAFC' } : undefined;
 
       if (listTop?.type === 'bullet') {
-        children.push(
-          new docx.Paragraph({
-            bullet: { level: Math.min(8, indentLevel) },
-            children: runs,
-            spacing: { after: 60 },
-          }),
-        );
+        if (taskPrefix || !isFirstInItem || blockquoteDepth > 0) {
+          children.push(
+            new docx.Paragraph({
+              indent: { left: quoteIndent + 360 * (indentLevel + 1) },
+              shading: quoteShading,
+              children: taskPrefix
+                ? [new docx.TextRun({ text: taskPrefix }), ...runs]
+                : isFirstInItem
+                  ? [new docx.TextRun({ text: '• ' }), ...runs]
+                  : runs,
+              spacing: { after: 60 },
+            }),
+          );
+        } else {
+          children.push(
+            new docx.Paragraph({
+              bullet: { level: Math.min(8, indentLevel) },
+              children: runs,
+              spacing: { after: 60 },
+            }),
+          );
+        }
       } else if (listTop?.type === 'ordered') {
-        listTop.counter += 1;
         children.push(
           new docx.Paragraph({
-            indent: { left: 360 * (indentLevel + 1) },
-            children: [new docx.TextRun({ text: `${listTop.counter}. `, bold: true }), ...runs],
+            indent: { left: quoteIndent + 360 * (indentLevel + 1) },
+            shading: quoteShading,
+            children: isFirstInItem
+              ? [new docx.TextRun({ text: `${listTop.counter}. `, bold: true }), ...runs]
+              : runs,
             spacing: { after: 60 },
           }),
         );
       } else if (blockquoteDepth > 0) {
         children.push(
           new docx.Paragraph({
-            indent: { left: 420 * blockquoteDepth },
+            indent: { left: quoteIndent },
             shading: { fill: 'F8FAFC' },
             children: runs,
             spacing: { before: 60, after: 80 },
