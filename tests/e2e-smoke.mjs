@@ -2,27 +2,24 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const serverBundle = path.join(rootDir, 'fpk', 'app', 'server', 'index.mjs');
+const backendDir = path.join(rootDir, 'backend');
 
 function unixGet(socketPath, reqPath) {
   return new Promise((resolve, reject) => {
-    const req = http.request(
-      { socketPath, path: reqPath, method: 'GET' },
-      (res) => {
-        const chunks = [];
-        res.on('data', (c) => chunks.push(c));
-        res.on('end', () => {
-          resolve({
-            status: res.statusCode ?? 0,
-            body: Buffer.concat(chunks).toString('utf8'),
-          });
+    const req = http.request({ socketPath, path: reqPath, method: 'GET' }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        resolve({
+          status: res.statusCode ?? 0,
+          body: Buffer.concat(chunks).toString('utf8'),
         });
-      },
-    );
+      });
+    });
     req.on('error', reject);
     req.end();
   });
@@ -35,16 +32,27 @@ async function waitForSocket(socketPath, timeoutMs = 8000) {
       const res = await unixGet(socketPath, '/app/fnos-md-editor/health');
       if (res.status === 200) return res;
     } catch {
-      await new Promise((r) => setTimeout(r, 150));
+      await new Promise((r) => setTimeout(r, 120));
     }
   }
-  throw new Error('Timed out waiting for built server Unix Socket');
+  throw new Error('Timed out waiting for Go server Unix Socket');
 }
 
-const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fnos-md-smoke-'));
+// Use short /tmp directory so Unix socket path stays well below macOS 104-byte sun_path limit
+const tmpDir = await fs.mkdtemp('/tmp/fnos-go-smoke-');
+const binPath = path.join(tmpDir, 'fnos-md-editor');
 const socketPath = path.join(tmpDir, 'app.sock');
 
-const child = spawn(process.execPath, [serverBundle, '--dev', '--socket', socketPath], {
+const buildRes = spawnSync('go', ['build', '-o', binPath, '.'], {
+  cwd: backendDir,
+  stdio: 'inherit',
+});
+if (buildRes.status !== 0) {
+  await fs.rm(tmpDir, { recursive: true, force: true });
+  process.exit(buildRes.status ?? 1);
+}
+
+const child = spawn(binPath, ['--dev', '--socket', socketPath], {
   cwd: rootDir,
   env: {
     ...process.env,
@@ -81,11 +89,10 @@ try {
     throw new Error(`Unexpected /api/roots response: ${rootsRes.body}`);
   }
 
-  console.log('E2E Unix Socket smoke test passed: health, index.html, callback.html, /api/me, /api/roots');
+  console.log('Go binary E2E Unix Socket smoke test passed: health, index.html, callback.html, /api/me, /api/roots');
 } finally {
   child.kill('SIGTERM');
   await new Promise((resolve) => child.once('exit', resolve));
-  // Verify graceful shutdown cleaned up socket file
   let socketStillExists = true;
   try {
     await fs.access(socketPath);
@@ -94,6 +101,6 @@ try {
   }
   await fs.rm(tmpDir, { recursive: true, force: true });
   if (socketStillExists) {
-    throw new Error('Server did not clean up Unix Socket on SIGTERM');
+    throw new Error('Go server did not clean up Unix Socket on SIGTERM');
   }
 }

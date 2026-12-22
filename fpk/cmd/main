@@ -1,8 +1,8 @@
 #!/bin/bash
-# Native Unified Gateway lifecycle script for fnos-md-editor (Node.js 22 runtime)
+# Native Unified Gateway lifecycle script for fnos-md-editor (zero-dependency Go static binary)
 set -u
 
-APP_ENTRY="${TRIM_APPDEST}/server/index.mjs"
+APP_BIN="${TRIM_APPDEST}/server/fnos-md-editor"
 PID_FILE="${TRIM_PKGVAR}/fnos-md-editor.pid"
 LOG_FILE="${TRIM_PKGVAR}/fnos-md-editor.log"
 LOCK_FILE="${TRIM_PKGVAR}/fnos-md-editor.lock"
@@ -15,26 +15,6 @@ fail() {
   else
     printf '%s\n' "$1" >&2
   fi
-  return 1
-}
-
-resolve_node_bin() {
-  if command -v node > /dev/null 2>&1; then
-    command -v node
-    return 0
-  fi
-  local app_parent
-  app_parent="$(dirname "$TRIM_APPDEST")"
-  for candidate in \
-    "${app_parent}/nodejs_v22/bin/node" \
-    "${app_parent}/nodejs_v22/target/bin/node" \
-    "/usr/local/bin/node" \
-    "/usr/bin/node"; do
-    if [ -x "$candidate" ]; then
-      printf '%s\n' "$candidate"
-      return 0
-    fi
-  done
   return 1
 }
 
@@ -84,14 +64,8 @@ start_app() {
     return 1
   fi
 
-  local node_bin
-  if ! node_bin="$(resolve_node_bin)"; then
-    fail "未找到 Node.js 22 运行时（nodejs_v22），请确认依赖应用已安装并启用。"
-    return 1
-  fi
-
-  if [ ! -f "$APP_ENTRY" ]; then
-    fail "应用服务端入口文件缺失，请尝试重新安装应用。"
+  if [ ! -x "$APP_BIN" ]; then
+    fail "应用服务端二进制文件缺失或不可执行，请尝试重新安装应用。"
     return 1
   fi
 
@@ -107,7 +81,7 @@ start_app() {
 
   (
     printf '%s\n' "$BASHPID" > "$PID_FILE" || exit 1
-    exec nohup "$node_bin" "$APP_ENTRY" --socket "$SOCKET_FILE"
+    exec nohup "$APP_BIN" --socket "$SOCKET_FILE"
   ) 9>&- >>"$LOG_FILE" 2>&1 &
   local process_id=$!
   local deadline=$((SECONDS + 20))

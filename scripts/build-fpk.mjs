@@ -1,11 +1,18 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const fpkDir = path.join(rootDir, 'fpk');
+const fpkTemplateDir = path.join(rootDir, 'fpk');
+const backendDir = path.join(rootDir, 'backend');
 const forceNoSign = process.argv.includes('--nosign');
+
+const TARGETS = [
+  { platform: 'x86', goarch: 'amd64', outName: 'fnos-md-editor-x86.fpk' },
+  { platform: 'arm', goarch: 'arm64', outName: 'fnos-md-editor-arm.fpk' },
+];
 
 function run(cmd, args, opts = {}) {
   const res = spawnSync(cmd, args, { stdio: 'inherit', cwd: rootDir, ...opts });
@@ -30,10 +37,13 @@ function findFnpack() {
 console.log('1/5 Generating fnOS PNG icons...');
 run('python3', ['scripts/generate-icons.py']);
 
-console.log('2/5 Running typecheck + frontend + backend builds...');
-run('npm', ['run', 'build']);
+console.log('2/5 Running frontend typecheck & Vite build...');
+run('npm', ['run', 'typecheck']);
+run('npm', ['run', 'build:web']);
 
-console.log('3/5 Ensuring lifecycle scripts are executable...');
+console.log('3/5 Running Go vet...');
+run('go', ['vet', './...'], { cwd: backendDir });
+
 const lifecycleScripts = [
   'main',
   'install_init',
@@ -46,33 +56,85 @@ const lifecycleScripts = [
   'config_callback',
 ];
 for (const script of lifecycleScripts) {
-  const target = path.join(fpkDir, 'cmd', script);
+  const target = path.join(fpkTemplateDir, 'cmd', script);
   if (fs.existsSync(target)) {
     fs.chmodSync(target, 0o755);
   }
 }
 
-console.log('4/5 Running fnOS package heuristic validator...');
-run('python3', ['scripts/validate-fnos.py']);
-
-console.log('5/5 Packing .fpk archive...');
 const fnpackBin = findFnpack();
-if (!fnpackBin) {
-  console.log('\nfpk/ directory is built and validated, but fnpack was not found.');
-  console.log('Install fnpack 1.3.4+ from https://developer.fnnas.com/docs/cli/fnpack/');
-  process.exit(0);
+let hasCert = false;
+if (fnpackBin) {
+  const certCheck = spawnSync(fnpackBin, ['cert', 'status'], { encoding: 'utf8' });
+  hasCert =
+    certCheck.status === 0 && !/not configured/i.test(certCheck.stdout + certCheck.stderr);
 }
 
-const certCheck = spawnSync(fnpackBin, ['cert', 'status'], { encoding: 'utf8' });
-const hasCert = certCheck.status === 0 && !/not configured/i.test(certCheck.stdout + certCheck.stderr);
+const stageBase = fs.mkdtempSync(path.join(os.tmpdir(), 'fnos-md-stage-'));
+try {
+  for (const target of TARGETS) {
+    console.log(`\n4/5 Cross-compiling Go static binary for linux/${target.goarch} (platform=${target.platform})...`);
+    const stageDir = path.join(stageBase, target.platform);
+    fs.cpSync(fpkTemplateDir, stageDir, { recursive: true });
 
-if (hasCert && !forceNoSign) {
-  console.log(`Detected local developer certificate via ${fnpackBin}. Building SIGNED release .fpk...`);
-  run(fnpackBin, ['build', '--directory', fpkDir]);
-} else {
-  console.log(
-    `\n[NOTE] Local developer certificate is not configured (or --nosign passed).` +
-      `\nBuilding UNSIGNED debug .fpk via ${fnpackBin} (local testing only; DO NOT submit to store)...`,
-  );
-  run(fnpackBin, ['build', '--directory', fpkDir, '--nosign']);
+    // Remove any leftover files in stageDir/app/server and build the exact arch binary
+    const serverDir = path.join(stageDir, 'app', 'server');
+    fs.rmSync(serverDir, { recursive: true, force: true });
+    fs.mkdirSync(serverDir, { recursive: true });
+
+    const outBin = path.join(serverDir, 'fnos-md-editor');
+    run('go', ['build', '-trimpath', '-ldflags', '-s -w', '-o', outBin, '.'], {
+      cwd: backendDir,
+      env: {
+        ...process.env,
+        CGO_ENABLED: '0',
+        GOOS: 'linux',
+        GOARCH: target.goarch,
+      },
+    });
+    fs.chmodSync(outBin, 0o755);
+    const binStat = fs.statSync(outBin);
+    console.log(`Built ${target.platform} Go binary: ${(binStat.size / (1024 * 1024)).toFixed(2)} MB`);
+
+    // Patch manifest platform field for this target architecture
+    const manifestPath = path.join(stageDir, 'manifest');
+    const manifestText = fs.readFileSync(manifestPath, 'utf8').replace(
+      /^platform=.*/m,
+      `platform=${target.platform}`,
+    );
+    fs.writeFileSync(manifestPath, manifestText, 'utf8');
+
+    // Run fnOS heuristic validator against this exact staged arch directory
+    run('python3', ['scripts/validate-fnos.py', stageDir]);
+
+    if (!fnpackBin) {
+      continue;
+    }
+
+    console.log(`5/5 Packing ${target.outName}...`);
+    const workOutDir = path.join(stageBase, `out-${target.platform}`);
+    fs.mkdirSync(workOutDir, { recursive: true });
+
+    const packArgs = ['build', '--directory', stageDir];
+    if (!hasCert || forceNoSign) {
+      packArgs.push('--nosign');
+    }
+    run(fnpackBin, packArgs, { cwd: workOutDir });
+
+    const generatedFpk = path.join(workOutDir, 'fnos-md-editor.fpk');
+    const finalDest = path.join(rootDir, target.outName);
+    fs.copyFileSync(generatedFpk, finalDest);
+    const fpkStat = fs.statSync(finalDest);
+    console.log(
+      `Ready: ${target.outName} (${(fpkStat.size / (1024 * 1024)).toFixed(2)} MB, ${hasCert && !forceNoSign ? 'SIGNED' : 'UNSIGNED debug'})`,
+    );
+  }
+} finally {
+  fs.rmSync(stageBase, { recursive: true, force: true });
+}
+
+if (!fnpackBin) {
+  console.log('\nInstall fnpack 1.3.4+ from https://developer.fnnas.com/docs/cli/fnpack/ to generate .fpk files.');
+} else if (!hasCert || forceNoSign) {
+  console.log('\n[NOTE] Built UNSIGNED debug .fpk files (local testing only; import developer cert before store submission).');
 }
