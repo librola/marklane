@@ -412,10 +412,102 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
 
     const handleJsonChange = () => {
       if (disposed || !editableRef.current) return;
+      lastPostEditSel = snapshotMuyaSelection();
       const nextMd = muya.getMarkdown();
       if (nextMd !== lastSyncedMdRef.current) {
         lastSyncedMdRef.current = nextMd;
         onChangeRef.current(nextMd);
+      }
+    };
+
+    // Upstream @muyajs/core History only updates _selectionStack inside _record() (after edit),
+    // causing Cmd/Ctrl+Z to jump to the previous edit's end or line 0. Track real pre-edit cursor!
+    type SelectionSnap = {
+      anchor: { offset: number };
+      focus: { offset: number };
+      anchorPath: Array<string | number>;
+      focusPath: Array<string | number>;
+      isCollapsed?: boolean;
+      isSelectionInSameBlock?: boolean;
+      direction?: string;
+      type?: string;
+      anchorBlock?: unknown;
+      focusBlock?: unknown;
+    };
+    type MuyaHistoryInternal = {
+      _selectionStack?: unknown[];
+      _ignoreChange?: boolean;
+      cutoff?: () => void;
+    };
+    type MuyaJsonStateInternal = {
+      _operationCache?: unknown[];
+    };
+
+    const snapshotMuyaSelection = (): SelectionSnap | null => {
+      const raw = (muya.editor as unknown as {
+        selection?: { getSelection?: () => SelectionSnap | null };
+      })?.selection?.getSelection?.();
+      if (!raw || !raw.anchor || !raw.focus) return null;
+      return {
+        ...raw,
+        anchor: { offset: raw.anchor.offset },
+        focus: { offset: raw.focus.offset },
+        anchorPath: Array.isArray(raw.anchorPath) ? [...raw.anchorPath] : [],
+        focusPath: Array.isArray(raw.focusPath) ? [...raw.focusPath] : [],
+      };
+    };
+
+    const isSameSelection = (a: SelectionSnap | null, b: SelectionSnap | null): boolean => {
+      if (!a || !b) return false;
+      return (
+        a.anchor.offset === b.anchor.offset &&
+        a.focus.offset === b.focus.offset &&
+        a.anchorPath.length === b.anchorPath.length &&
+        a.anchorPath.every((v, i) => v === b.anchorPath[i]) &&
+        a.focusPath.length === b.focusPath.length &&
+        a.focusPath.every((v, i) => v === b.focusPath[i])
+      );
+    };
+
+    let lastPostEditSel: SelectionSnap | null = null;
+
+    const syncHistoryPreEditSelection = (forceCutoff: boolean) => {
+      if (disposed || !editableRef.current) return;
+      const editorAny = muya.editor as unknown as {
+        history?: MuyaHistoryInternal;
+        jsonState?: MuyaJsonStateInternal;
+      };
+      const history = editorAny?.history;
+      const jsonState = editorAny?.jsonState;
+      if (!history || history._ignoreChange) return;
+      // Do not overwrite pre-edit cursor while an OT operation is already queued for this frame
+      if ((jsonState?._operationCache?.length ?? 0) > 0) return;
+      const snap = snapshotMuyaSelection();
+      if (!snap) return;
+      history._selectionStack = [snap];
+      if (forceCutoff) {
+        history.cutoff?.();
+      }
+    };
+
+    const handleMouseUp = () => {
+      window.requestAnimationFrame(() => {
+        syncHistoryPreEditSelection(true);
+      });
+    };
+
+    const handleNavKeyUp = (event: KeyboardEvent) => {
+      if (
+        event.key === 'ArrowUp' ||
+        event.key === 'ArrowDown' ||
+        event.key === 'ArrowLeft' ||
+        event.key === 'ArrowRight' ||
+        event.key === 'Home' ||
+        event.key === 'End' ||
+        event.key === 'PageUp' ||
+        event.key === 'PageDown'
+      ) {
+        syncHistoryPreEditSelection(true);
       }
     };
 
@@ -494,6 +586,7 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
         event.stopPropagation();
         return;
       }
+      syncHistoryPreEditSelection(true);
       if (!onUploadRef.current) return;
       const items = event.clipboardData?.items;
       if (!items) return;
@@ -513,13 +606,25 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
       if (!editableRef.current) {
         event.preventDefault();
         event.stopPropagation();
+        return;
       }
+      syncHistoryPreEditSelection(true);
     };
 
     const handleBeforeInput = (event: InputEvent) => {
       if (!editableRef.current) {
         event.preventDefault();
         event.stopPropagation();
+        return;
+      }
+      const cur = snapshotMuyaSelection();
+      if (cur && !isSameSelection(cur, lastPostEditSel)) {
+        syncHistoryPreEditSelection(true);
+      } else {
+        const history = (muya.editor as unknown as { history?: MuyaHistoryInternal })?.history;
+        if (history && (!history._selectionStack || history._selectionStack.length === 0)) {
+          syncHistoryPreEditSelection(false);
+        }
       }
     };
 
@@ -567,7 +672,16 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
       if (action.type === 'undo') {
         event.preventDefault();
         event.stopPropagation();
-        muya.undo();
+        const pendingOps =
+          (muya.editor as unknown as { jsonState?: MuyaJsonStateInternal })?.jsonState
+            ?._operationCache?.length ?? 0;
+        if (pendingOps > 0) {
+          window.requestAnimationFrame(() => {
+            if (!disposed) muya.undo();
+          });
+        } else {
+          muya.undo();
+        }
         return;
       }
       if (action.type === 'redo') {
@@ -593,6 +707,7 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
         if (typeof activeBlock?.format === 'function') {
           event.preventDefault();
           event.stopPropagation();
+          syncHistoryPreEditSelection(true);
           activeBlock.format(action.format);
         }
         return;
@@ -635,6 +750,7 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
 
         event.preventDefault();
         event.stopPropagation();
+        syncHistoryPreEditSelection(true);
         frontMenu._block = targetBlock;
         frontMenu.selectItem(event, { label: action.label });
       }
@@ -694,6 +810,8 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
     muya.domNode.addEventListener('cut', handleCut, true);
     muya.domNode.addEventListener('beforeinput', handleBeforeInput as EventListener, true);
     muya.domNode.addEventListener('keydown', handleKeyDownCapture, true);
+    muya.domNode.addEventListener('mouseup', handleMouseUp, true);
+    muya.domNode.addEventListener('keyup', handleNavKeyUp, true);
     muya.domNode.addEventListener('dragover', handleDragOver, true);
     muya.domNode.addEventListener('drop', handleDrop, true);
     muya.domNode.addEventListener('click', handleClickCapture, true);
@@ -707,6 +825,8 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
       muya.domNode.removeEventListener('cut', handleCut, true);
       muya.domNode.removeEventListener('beforeinput', handleBeforeInput as EventListener, true);
       muya.domNode.removeEventListener('keydown', handleKeyDownCapture, true);
+      muya.domNode.removeEventListener('mouseup', handleMouseUp, true);
+      muya.domNode.removeEventListener('keyup', handleNavKeyUp, true);
       muya.domNode.removeEventListener('dragover', handleDragOver, true);
       muya.domNode.removeEventListener('drop', handleDrop, true);
       muya.domNode.removeEventListener('click', handleClickCapture, true);

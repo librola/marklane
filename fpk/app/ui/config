@@ -9,6 +9,29 @@
       "gatewaySocket": "app.sock",
       "url": "/app/fnos-md-editor",
       "allUsers": true,
+      "feature": {
+        "app": {
+          "navigationStyle": "default",
+          "navigationBarTextStyle": "auto",
+          "navigationBarBackgroundColor": "auto",
+          "statusBarStyle": "default",
+          "backgroundColor": "auto",
+          "pageOrientation": "auto",
+          "desktopMode": "auto",
+          "hideCopyLink": true
+        }
+      }
+    },
+    "fnos-md-editor.open": {
+      "title": "MarkLane - Markdown 编辑器",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/fnos-md-editor/open",
+      "gatewaySocket": "app.sock",
+      "url": "/app/fnos-md-editor/open",
+      "allUsers": true,
+      "noDisplay": true,
       "fileTypes": [
         "md",
         "markdown",

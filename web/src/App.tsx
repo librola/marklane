@@ -487,9 +487,44 @@ export const App: React.FC = () => {
       }
     });
 
+    // Also react if fnOS host updates ?path= on an already-open window (URL change or postMessage)
+    let lastHandledQueryPath = new URLSearchParams(window.location.search).get('path');
+    const checkExternalEntryPath = () => {
+      const nextPath = new URLSearchParams(window.location.search).get('path');
+      if (nextPath && nextPath !== lastHandledQueryPath) {
+        lastHandledQueryPath = nextPath;
+        void openDocument(nextPath, { entry: true });
+      }
+    };
+    const onHostFileMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      const data = event.data as Record<string, unknown> | null;
+      if (!data || typeof data !== 'object') return;
+      // Ignore our own auth callback message (handled separately with state validation)
+      if (typeof data.type === 'string' && data.type.startsWith('fnos-md-editor:')) return;
+      const candidate =
+        typeof data.path === 'string'
+          ? data.path
+          : typeof (data.data as Record<string, unknown> | undefined)?.path === 'string'
+            ? String((data.data as Record<string, unknown>).path)
+            : null;
+      if (candidate && /^\/vol[0-9]+\//.test(candidate) && /\.(md|markdown|mdown|mkd|mdx|txt)$/i.test(candidate)) {
+        lastHandledQueryPath = candidate;
+        void openDocument(candidate, { entry: true });
+      }
+    };
+    window.addEventListener('popstate', checkExternalEntryPath);
+    window.addEventListener('hashchange', checkExternalEntryPath);
+    window.addEventListener('focus', checkExternalEntryPath);
+    window.addEventListener('message', onHostFileMessage);
+
     return () => {
       mounted = false;
       unlisten();
+      window.removeEventListener('popstate', checkExternalEntryPath);
+      window.removeEventListener('hashchange', checkExternalEntryPath);
+      window.removeEventListener('focus', checkExternalEntryPath);
+      window.removeEventListener('message', onHostFileMessage);
     };
   }, [openDocument, refreshRoots, showToast]);
 

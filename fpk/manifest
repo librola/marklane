@@ -1,5 +1,5 @@
 appname=fnos-md-editor
-version=1.0.6
+version=1.0.7
 display_name=MarkLane - Markdown 编辑器
 desc=零依赖极速 Markdown 与纯文本编辑器（Go 静态单二进制后端 + MarkText @muyajs/core 与 CodeMirror 6 双引擎），支持实时公式与标记展开编辑、真·纯文本 .txt 无损编辑、多编码读写、原子保存防冲突与本地时光机。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=fnos-md-editor.main
 ctl_stop=true
 checkport=false
 micro_app=true
-changelog=v1.0.6：补齐所见即所得编辑器全套跨平台常用编辑快捷键：修复 @muyajs/core 未绑定 Cmd/Ctrl+Z 撤销与 Cmd/Ctrl+Shift+Z / Ctrl+Y 重做、Cmd/Ctrl+A 全选的问题；修复上游 Shift+大写键失效导致高亮/行内公式/清除格式快捷键无响应的缺陷；新增 Cmd/Ctrl+K 插入链接、Cmd/Ctrl+` 行内代码、Cmd/Ctrl+Shift+X 删除线，并让 Cmd/Ctrl+1~6/0 标题段落转换及引用/列表/代码块/表格快捷键在非空段落与 Windows/Linux/macOS 全平台均生效。
+changelog=v1.0.7：修复 @muyajs/core 撤销（Ctrl/Cmd+Z）后光标乱跳回上次编辑位置或首行开头的上游缺陷（精确记录每次编辑前光标并在移动光标后切分撤销组）；拆分桌面主入口（fnos-md-editor.main）与独立文件打开入口（fnos-md-editor.open，noDisplay=true）并监听运行中路径更新，修复应用已打开状态下从飞牛文件管理器双击打开 .md/.txt 无响应的问题。
