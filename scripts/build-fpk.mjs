@@ -9,9 +9,12 @@ const fpkTemplateDir = path.join(rootDir, 'fpk');
 const backendDir = path.join(rootDir, 'backend');
 const forceNoSign = process.argv.includes('--nosign');
 
+const manifestRaw = fs.readFileSync(path.join(fpkTemplateDir, 'manifest'), 'utf8');
+const appVersion = (/^version=(.+)$/m.exec(manifestRaw)?.[1] ?? '1.0.0').trim();
+
 const TARGETS = [
-  { platform: 'x86', goarch: 'amd64', outName: 'fnos-md-editor-x86.fpk' },
-  { platform: 'arm', goarch: 'arm64', outName: 'fnos-md-editor-arm.fpk' },
+  { platform: 'x86', goarch: 'amd64', outName: `fnos-md-editor-${appVersion}-x86.fpk` },
+  { platform: 'arm', goarch: 'arm64', outName: `fnos-md-editor-${appVersion}-arm.fpk` },
 ];
 
 function run(cmd, args, opts = {}) {
