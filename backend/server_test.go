@@ -247,6 +247,37 @@ func TestServerAndUnixSocketTrimAPIIntegration(t *testing.T) {
 		t.Fatalf("expected 415 for text/plain CSRF POST, got %d", csrfRec.Code)
 	}
 
+	// 9b. fnOS Nginx Unix Socket strips :5666 from Host ($host) or rewrites Host under fnConnect:
+	// same-origin JSON + X-Requested-With must succeed, while Sec-Fetch-Site: cross-site/same-site must be rejected.
+	fnosProxyReq := httptest.NewRequest(http.MethodPost, "/app/fnos-md-editor/api/file/create", strings.NewReader(`{"parentDir":"`+userNotesDir+`","name":"proxy-ok.md"}`))
+	fnosProxyReq.Host = "192.168.1.10" // Nginx $host without :5666
+	fnosProxyReq.Header.Set("Content-Type", "application/json")
+	fnosProxyReq.Header.Set("Origin", "http://192.168.1.10:5666")
+	fnosProxyReq.Header.Set("Sec-Fetch-Site", "same-origin")
+	fnosProxyReq.Header.Set("X-Requested-With", "fnos-md-editor")
+	for k, v := range userHeaders {
+		fnosProxyReq.Header.Set(k, v)
+	}
+	fnosProxyRec := httptest.NewRecorder()
+	app.ServeHTTP(fnosProxyRec, fnosProxyReq)
+	if fnosProxyRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for fnOS Nginx stripped-port Host request, got %d: %s", fnosProxyRec.Code, fnosProxyRec.Body.String())
+	}
+
+	crossSiteReq := httptest.NewRequest(http.MethodPost, "/app/fnos-md-editor/api/file/create", strings.NewReader(`{"parentDir":"`+userNotesDir+`","name":"evil.md"}`))
+	crossSiteReq.Header.Set("Content-Type", "application/json")
+	crossSiteReq.Header.Set("Origin", "http://evil.example")
+	crossSiteReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	crossSiteReq.Header.Set("X-Requested-With", "fnos-md-editor")
+	for k, v := range userHeaders {
+		crossSiteReq.Header.Set(k, v)
+	}
+	crossSiteRec := httptest.NewRecorder()
+	app.ServeHTTP(crossSiteRec, crossSiteReq)
+	if crossSiteRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-site request, got %d", crossSiteRec.Code)
+	}
+
 	// 10. H-1: Deleting authorized root folder itself must be rejected with 403 ROOT_PROTECTED
 	emptyRoot := filepath.Join(tmpRoot, "empty-root")
 	_ = os.MkdirAll(emptyRoot, 0o755)

@@ -71,7 +71,7 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 }
 
 func verifyMutationCSRF(r *http.Request) error {
-	// Require application/json Content-Type to block cross-port simple form/text/plain CSRF.
+	// 1. Require application/json Content-Type to block cross-origin/cross-port simple form & text/plain CSRF.
 	ct := r.Header.Get("Content-Type")
 	if ct != "" {
 		mediaType, _, err := mime.ParseMediaType(ct)
@@ -82,21 +82,29 @@ func verifyMutationCSRF(r *http.Request) error {
 		return newAppError(http.StatusUnsupportedMediaType, "INVALID_CONTENT_TYPE", "缺少 application/json Content-Type", nil)
 	}
 
-	// If browser supplied an Origin header, enforce exact host:port match against Host / X-Forwarded-Host.
-	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && origin != "null" {
+	// 2. Enforce Fetch Metadata when supplied by browser (exact scheme+host+port, immune to proxy Host rewriting).
+	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" {
+		if sfs != "same-origin" && sfs != "none" {
+			return newAppError(http.StatusForbidden, "CSRF_BLOCKED", "跨源写操作已被拒绝", nil)
+		}
+	}
+
+	// 3. For browser requests carrying Origin, require a non-CORS-safelisted custom header
+	// (X-Requested-With or X-Fnos-Language). Because this server emits zero Access-Control-Allow-Origin
+	// headers, browsers block any cross-origin or cross-port site from attaching custom headers at preflight,
+	// while fnOS Nginx Unix Socket ($host stripping :5666), fnConnect, and reverse proxies work seamlessly.
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		if origin == "null" {
+			return newAppError(http.StatusForbidden, "CSRF_BLOCKED", "请求来源 Origin 无效", nil)
+		}
 		parsedOrigin, err := url.Parse(origin)
 		if err != nil || parsedOrigin.Host == "" {
 			return newAppError(http.StatusForbidden, "CSRF_BLOCKED", "请求来源 Origin 无效", nil)
 		}
-		expectedHost := r.Header.Get("X-Forwarded-Host")
-		if expectedHost != "" {
-			expectedHost = strings.TrimSpace(strings.Split(expectedHost, ",")[0])
-		}
-		if expectedHost == "" {
-			expectedHost = r.Host
-		}
-		if expectedHost != "" && !strings.EqualFold(parsedOrigin.Host, expectedHost) {
-			return newAppError(http.StatusForbidden, "CSRF_BLOCKED", "跨源写操作已被拒绝", nil)
+		hasCustomHeader := strings.TrimSpace(r.Header.Get("X-Requested-With")) != "" ||
+			strings.TrimSpace(r.Header.Get("X-Fnos-Language")) != ""
+		if !hasCustomHeader {
+			return newAppError(http.StatusForbidden, "CSRF_BLOCKED", "缺少同源校验请求头，跨源写操作已被拒绝", nil)
 		}
 	}
 	return nil

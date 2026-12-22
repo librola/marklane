@@ -1,5 +1,5 @@
 appname=fnos-md-editor
-version=1.0.8
+version=1.0.9
 display_name=MarkLane - Markdown 编辑器
 desc=零依赖极速 Markdown 与纯文本编辑器（Go 静态单二进制后端 + MarkText @muyajs/core 与 CodeMirror 6 双引擎），支持实时公式与标记展开编辑、真·纯文本 .txt 无损编辑、多编码读写、原子保存防冲突与本地时光机。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=fnos-md-editor.main
 ctl_stop=true
 checkport=false
 micro_app=true
-changelog=v1.0.8：全项目深度对抗性审查与系统性缺陷清零：1）修复 @muyajs/core 14 项上游内核缺陷（Emoji/Unicode 静默截断、Emoji 末尾 Backspace 劈开代理对导致编辑器静默失联、跨段选中按 Ctrl+C 误删正文、任务列表全选删除崩溃、代码块单块复制崩溃、标题全选剪切出现 undefined undefined、正则链接标签崩溃、嵌套反引号代码块错乱、Shift+Enter 选区异常、IME 撤销锁死历史栈）；2）修复非空段落快捷键覆盖原文、只读点击底部/图片改写 DOM、源码模式 Ctrl+/ 误插 HTML 注释及暗色语法高亮低对比度；3）修复独立浏览器授权弹窗 URL 未 await 导致的 [object Promise] 缺陷、连续保存旧 SHA 自冲突、时光机恢复期间切标签跨文档覆写、>4 MiB 快照假成功、环状软链导致侧边栏无限递归崩溃、就地写回遇磁盘满丢原文、文件夹重命名历史失联与目录卡死、以及打印专注模式淡化与 Word 多段列表序号错位。
+changelog=v1.0.9：修复飞牛统一网关（Nginx Unix Socket / fnConnect / 反向代理）转发时剥离端口或改写 Host 导致写操作（保存/新建/重命名/快照/上传图片）频繁误报「跨源写操作已被拒绝」的缺陷；升级为 Fetch Metadata（Sec-Fetch-Site: same-origin）+ 强制自定义请求头（X-Requested-With）+ application/json 的零误报 CSRF 防护方案。
