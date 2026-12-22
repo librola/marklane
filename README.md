@@ -1,4 +1,4 @@
-# 飞牛 Markdown 编辑器（MarkLane for fnOS）
+# MarkLane - Markdown 编辑器（for fnOS）
 
 面向 **飞牛 fnOS** 打造的**零运行时依赖**所见即所得（WYSIWYG）Markdown 编辑器应用。后端采用 **Go 静态单二进制（`CGO_ENABLED=0`）**，无需用户安装 Node.js 或 Docker，安装即用、常驻内存低、冷启动毫秒级。
 

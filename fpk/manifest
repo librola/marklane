@@ -1,6 +1,6 @@
 appname=fnos-md-editor
 version=1.0.5
-display_name=飞牛 Markdown 编辑器
+display_name=MarkLane - Markdown 编辑器
 desc=零依赖极速 Markdown 与纯文本编辑器（Go 静态单二进制后端 + MarkText @muyajs/core 与 CodeMirror 6 双引擎），支持实时公式与标记展开编辑、真·纯文本 .txt 无损编辑、多编码读写、原子保存防冲突与本地时光机。
 source=thirdparty
 platform=x86

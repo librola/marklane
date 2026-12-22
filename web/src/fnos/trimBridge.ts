@@ -359,7 +359,7 @@ export function handleAuthCallback(): { ok: boolean; message: string } {
       ok: result.status !== 'error',
       message:
         result.status === 'success'
-          ? '授权已完成，正在返回飞牛 Markdown 编辑器…'
+          ? '授权已完成，正在返回 MarkLane - Markdown 编辑器…'
           : '授权未完成，您可以返回应用重试。',
     };
   }
@@ -373,7 +373,7 @@ export function handleAuthCallback(): { ok: boolean; message: string } {
     ok: result.status !== 'error',
     message:
       result.status === 'success'
-        ? '授权已完成，您可以关闭此窗口并返回飞牛 Markdown 编辑器。'
+        ? '授权已完成，您可以关闭此窗口并返回 MarkLane - Markdown 编辑器。'
         : '授权未完成，您可以返回应用并点击“刷新授权状态”。',
   };
 }

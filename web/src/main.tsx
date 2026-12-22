@@ -29,7 +29,7 @@ class RootErrorBoundary extends React.Component<
             color: '#0f172a',
           }}
         >
-          <h2 style={{ marginTop: 0 }}>飞牛 Markdown 编辑器初始化异常</h2>
+          <h2 style={{ marginTop: 0 }}>MarkLane - Markdown 编辑器初始化异常</h2>
           <p style={{ color: '#475569', lineHeight: 1.6 }}>
             页面渲染遇到意外错误，请尝试刷新窗口；如果持续出现，请将下方错误信息反馈给开发者：
           </p>

@@ -497,8 +497,8 @@ export const App: React.FC = () => {
   const anyDirty = useMemo(() => tabs.some((t) => t.dirty), [tabs]);
   useEffect(() => {
     const title = activeTab
-      ? `${activeTab.dirty ? '● ' : ''}${activeTab.doc.name} - 飞牛 Markdown 编辑器`
-      : '飞牛 Markdown 编辑器';
+      ? `${activeTab.dirty ? '● ' : ''}${activeTab.doc.name} - MarkLane`
+      : 'MarkLane - Markdown 编辑器';
     void updateHostWindowTitle(title);
   }, [activeTab?.doc.name, activeTab?.dirty]);
 
@@ -1548,7 +1548,7 @@ export const App: React.FC = () => {
               <div className="fnos-welcome">
                 <div className="fnos-welcome-card">
                   <BookOpen size={36} />
-                  <h2>飞牛 Markdown 编辑器（MarkLane）</h2>
+                  <h2>MarkLane - Markdown 编辑器</h2>
                   <p>
                     纯本地受控读写 · 所见即所得 + CodeMirror 6 双引擎 · 原子保存与时光机快照 · 适配桌面与飞牛手机 App
                   </p>
