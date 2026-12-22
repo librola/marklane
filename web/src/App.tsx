@@ -14,7 +14,6 @@ import {
   Palette,
   PanelLeft,
   Save,
-  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -44,7 +43,6 @@ import {
   extractOutline,
   type OutlineItem,
 } from './editor/markdownCodec';
-import { formatChineseMarkdown } from './editor/chineseFormat';
 import { WysiwygEditor } from './editor/WysiwygEditor';
 import { SourceEditor } from './editor/SourceEditor';
 import { Sidebar, type SidebarTab } from './components/Sidebar';
@@ -74,6 +72,10 @@ const ENCODINGS: SupportedEncoding[] = [
   'shift_jis',
   'windows-1252',
 ];
+
+function isPlainTextPath(filePath?: string | null): boolean {
+  return Boolean(filePath && /\.txt$/i.test(filePath));
+}
 
 interface OpenTab {
   doc: OpenedDocument;
@@ -145,6 +147,12 @@ export const App: React.FC = () => {
     () => tabs.find((t) => t.doc.path === activePath) ?? null,
     [tabs, activePath],
   );
+  const activeIsPlainText = useMemo(
+    () => isPlainTextPath(activeTab?.doc.path),
+    [activeTab?.doc.path],
+  );
+  const effectiveViewMode: ViewMode =
+    activeIsPlainText || activeTab?.doc.largeFileMode ? 'source' : viewMode;
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -437,27 +445,13 @@ export const App: React.FC = () => {
 
   // Derived Outline & Stats
   const outline = useMemo(
-    () => (activeTab ? extractOutline(activeTab.content) : []),
-    [activeTab?.content],
+    () => (activeTab && !activeIsPlainText ? extractOutline(activeTab.content) : []),
+    [activeTab?.content, activeIsPlainText],
   );
   const stats = useMemo(
     () => (activeTab ? computeDocumentStats(activeTab.content) : null),
     [activeTab?.content],
   );
-
-  const handleChineseFormat = useCallback(() => {
-    if (!activeTab || !activeTab.doc.permissions.writable) {
-      showToast('只读文档不可排版修改');
-      return;
-    }
-    const formatted = formatChineseMarkdown(activeTab.content);
-    if (formatted === activeTab.content) {
-      showToast('中文排版已很整洁，无需调整');
-      return;
-    }
-    updateActiveContent(formatted);
-    showToast('已完成中文标点与中英空格排版（可按 Ctrl+Z 撤回）');
-  }, [activeTab, updateActiveContent, showToast]);
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -472,19 +466,16 @@ export const App: React.FC = () => {
       } else if (mod && e.shiftKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
         setPaletteOpen((v) => !v);
-      } else if (mod && e.key === '/') {
+      } else if (mod && e.key === '/' && !activeIsPlainText) {
         e.preventDefault();
         setViewMode((m) => (m === 'source' ? 'wysiwyg' : 'source'));
-      } else if (mod && e.key === '\\') {
+      } else if (mod && e.key === '\\' && !activeIsPlainText) {
         e.preventDefault();
         setViewMode((m) => (m === 'split' ? 'wysiwyg' : 'split'));
       } else if (mod && e.key.toLowerCase() === 'j') {
         e.preventDefault();
         setSidebarOpen(true);
         setSidebarTab('outline');
-      } else if (mod && e.shiftKey && e.key.toLowerCase() === 't') {
-        e.preventDefault();
-        handleChineseFormat();
       } else if (mod && e.shiftKey && e.key.toLowerCase() === 'e') {
         e.preventDefault();
         if (activeTab) setExportOpen(true);
@@ -498,7 +489,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [saveActiveTab, handleChineseFormat, immersive, activeTab]);
+  }, [saveActiveTab, immersive, activeTab, activeIsPlainText]);
 
   // File & folder operations
   const handleToggleDir = async (dirPath: string) => {
@@ -700,7 +691,6 @@ export const App: React.FC = () => {
       { id: 'immersive', category: '视图', label: '切换沉浸写作模式', shortcut: 'F11', run: () => setImmersive((v) => !v) },
       { id: 'focus', category: '写作', label: `${focusMode ? '关闭' : '开启'}专注模式（淡化非当前段）`, run: () => setFocusMode((v) => !v) },
       { id: 'typewriter', category: '写作', label: `${typewriterMode ? '关闭' : '开启'}打字机模式（光标居中）`, run: () => setTypewriterMode((v) => !v) },
-      { id: 'cn-fmt', category: '排版', label: '中文一键排版（中英空格与全角标点）', shortcut: 'Ctrl+Shift+T', run: handleChineseFormat },
       { id: 'export', category: '导出', label: '导出文档（PDF / HTML / Word / Markdown）', shortcut: 'Ctrl+Shift+E', run: () => { if (activeTab) setExportOpen(true); } },
       { id: 'history', category: '保护', label: '打开本地时光机（历史快照与 Diff）', run: () => setHistoryOpen(true) },
       { id: 'auth-dir', category: '飞牛', label: '授权新的 NAS 笔记目录', run: () => void handleAuthorizeUserFolder() },
@@ -711,7 +701,7 @@ export const App: React.FC = () => {
         run: () => setThemeId(t.id),
       })),
     ],
-    [saveActiveTab, focusMode, typewriterMode, handleChineseFormat, activeTab],
+    [saveActiveTab, focusMode, typewriterMode, activeTab],
   );
 
   // Split drag handler
@@ -785,41 +775,31 @@ export const App: React.FC = () => {
           <div className="fnos-mode-group">
             <button
               type="button"
-              className={viewMode === 'wysiwyg' ? 'active' : ''}
+              className={effectiveViewMode === 'wysiwyg' ? 'active' : ''}
               onClick={() => setViewMode('wysiwyg')}
-              disabled={Boolean(activeTab?.doc.largeFileMode)}
-              title="所见即所得"
+              disabled={activeIsPlainText || Boolean(activeTab?.doc.largeFileMode)}
+              title={activeIsPlainText ? '纯文本 (.txt) 不使用 Markdown 渲染' : '所见即所得'}
             >
               <Eye size={14} />
             </button>
             <button
               type="button"
-              className={viewMode === 'split' ? 'active' : ''}
+              className={effectiveViewMode === 'split' ? 'active' : ''}
               onClick={() => setViewMode('split')}
-              disabled={Boolean(activeTab?.doc.largeFileMode)}
-              title="左右分屏对照 (Ctrl+\)"
+              disabled={activeIsPlainText || Boolean(activeTab?.doc.largeFileMode)}
+              title={activeIsPlainText ? '纯文本 (.txt) 不支持分屏渲染' : '左右分屏对照 (Ctrl+\\)'}
             >
               <Columns2 size={14} />
             </button>
             <button
               type="button"
-              className={viewMode === 'source' ? 'active' : ''}
+              className={effectiveViewMode === 'source' ? 'active' : ''}
               onClick={() => setViewMode('source')}
-              title="源码模式 (Ctrl+/)"
+              title={activeIsPlainText ? '纯文本模式' : '源码模式 (Ctrl+/)'}
             >
               <Code2 size={14} />
             </button>
           </div>
-
-          <button
-            type="button"
-            className="fnos-icon-btn"
-            onClick={handleChineseFormat}
-            disabled={!activeTab || !activeTab.doc.permissions.writable}
-            title="中文一键排版 (Ctrl+Shift+T)"
-          >
-            <Sparkles size={15} />
-          </button>
 
           <button
             type="button"
@@ -983,11 +963,11 @@ export const App: React.FC = () => {
                 </div>
               )}
 
-              <div className={`fnos-panes mode-${viewMode}`}>
-                {(viewMode === 'wysiwyg' || viewMode === 'split') && !activeTab.doc.largeFileMode && (
+              <div className={`fnos-panes mode-${effectiveViewMode}`}>
+                {(effectiveViewMode === 'wysiwyg' || effectiveViewMode === 'split') && (
                   <div
                     className="fnos-pane wysiwyg-pane"
-                    style={viewMode === 'split' ? { width: `${splitRatio}%` } : undefined}
+                    style={effectiveViewMode === 'split' ? { width: `${splitRatio}%` } : undefined}
                   >
                     <WysiwygEditor
                       markdown={activeTab.content}
@@ -999,7 +979,7 @@ export const App: React.FC = () => {
                       typewriterMode={typewriterMode}
                       onChangeMarkdown={updateActiveContent}
                       onScrollRatio={(ratio) => {
-                        if (syncScroll && viewMode === 'split') setSourceScrollRatio(ratio);
+                        if (syncScroll && effectiveViewMode === 'split') setSourceScrollRatio(ratio);
                       }}
                       externalScrollRatio={syncScroll ? wysiwygScrollRatio : null}
                       headingJump={headingJump}
@@ -1009,7 +989,7 @@ export const App: React.FC = () => {
                   </div>
                 )}
 
-                {viewMode === 'split' && !activeTab.doc.largeFileMode && (
+                {effectiveViewMode === 'split' && (
                   <div
                     className="fnos-split-divider"
                     onMouseDown={startSplitResize}
@@ -1018,10 +998,10 @@ export const App: React.FC = () => {
                   />
                 )}
 
-                {(viewMode === 'source' || viewMode === 'split' || activeTab.doc.largeFileMode) && (
+                {(effectiveViewMode === 'source' || effectiveViewMode === 'split') && (
                   <div
                     className="fnos-pane source-pane"
-                    style={viewMode === 'split' ? { width: `${100 - splitRatio}%` } : undefined}
+                    style={effectiveViewMode === 'split' ? { width: `${100 - splitRatio}%` } : undefined}
                   >
                     <SourceEditor
                       docKey={`${activeTab.doc.path}:${activeTab.reloadRev}`}
@@ -1029,9 +1009,10 @@ export const App: React.FC = () => {
                       editable={activeTab.doc.permissions.writable}
                       isDark={activeTheme.dark}
                       largeFileMode={activeTab.doc.largeFileMode}
+                      plainTextMode={activeIsPlainText}
                       onChange={updateActiveContent}
                       onScrollRatio={(ratio) => {
-                        if (syncScroll && viewMode === 'split') setWysiwygScrollRatio(ratio);
+                        if (syncScroll && effectiveViewMode === 'split') setWysiwygScrollRatio(ratio);
                       }}
                       externalScrollRatio={syncScroll ? sourceScrollRatio : null}
                       jumpToLine={sourceJump}
@@ -1075,7 +1056,8 @@ export const App: React.FC = () => {
               </div>
 
               <div className="fnos-status-right">
-                {viewMode === 'split' && (
+                {activeIsPlainText && <span className="fnos-status-badge">纯文本</span>}
+                {effectiveViewMode === 'split' && (
                   <button
                     type="button"
                     className={`fnos-status-toggle ${syncScroll ? 'active' : ''}`}
@@ -1084,20 +1066,24 @@ export const App: React.FC = () => {
                     同步滚动
                   </button>
                 )}
-                <button
-                  type="button"
-                  className={`fnos-status-toggle ${focusMode ? 'active' : ''}`}
-                  onClick={() => setFocusMode((v) => !v)}
-                >
-                  专注
-                </button>
-                <button
-                  type="button"
-                  className={`fnos-status-toggle ${typewriterMode ? 'active' : ''}`}
-                  onClick={() => setTypewriterMode((v) => !v)}
-                >
-                  打字机
-                </button>
+                {!activeIsPlainText && (
+                  <>
+                    <button
+                      type="button"
+                      className={`fnos-status-toggle ${focusMode ? 'active' : ''}`}
+                      onClick={() => setFocusMode((v) => !v)}
+                    >
+                      专注
+                    </button>
+                    <button
+                      type="button"
+                      className={`fnos-status-toggle ${typewriterMode ? 'active' : ''}`}
+                      onClick={() => setTypewriterMode((v) => !v)}
+                    >
+                      打字机
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   className={`fnos-status-toggle ${autoSave ? 'active' : ''}`}
@@ -1165,6 +1151,7 @@ export const App: React.FC = () => {
         markdown={activeTab?.content ?? ''}
         docTitle={activeTab?.doc.name ?? '未命名'}
         currentTheme={themeId}
+        isPlainText={activeIsPlainText}
         onClose={() => setExportOpen(false)}
         onToast={showToast}
       />

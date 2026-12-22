@@ -15,7 +15,8 @@
   - **本地时光机**：按可信网关 UID 隔离存储于 `TRIM_PKGVAR/history/`，内容寻址去重、最多保留 100 份快照，支持逐行红绿 Diff 对比与一键恢复（恢复前自动备份当前稿）。
 - **专注写作与 Typora 风格导出**：
   - 原创极简三套主题（浅色 / 护眼 / 深色，自动跟随 fnOS 系统明暗模式）、三档版心宽度、专注/打字机模式与 `F11` 沉浸模式；
-  - 中文一键排版（`Ctrl+Shift+T`）、大纲跳转（`Ctrl+J`）、工作区正则全文搜索（`Ctrl+Shift+F`）、命令面板（`Ctrl+Shift+P`）；
+  - 大纲跳转（`Ctrl+J`）、工作区正则全文搜索（`Ctrl+Shift+F`）、命令面板（`Ctrl+Shift+P`）；
+  - **真·纯文本 `.txt` 模式**：打开 `.txt` 自动启用 CodeMirror 6 纯文本无损编辑/阅读（不经过 Markdown 解析与序列化，原样保留符号、缩进与空行，支持多编码 UTF-8/GBK/UTF-16 与原子保存）；
   - Typora 风格导出面板（`Ctrl+Shift+E`）：支持干净 PDF 打印、含 KaTeX 数学公式的单文件 HTML、纯本地 Word (`.docx`) 与 Markdown 源文件导出。
 
 ---

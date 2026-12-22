@@ -12,6 +12,7 @@ export interface ExportModalProps {
   markdown: string;
   docTitle: string;
   currentTheme: HtmlExportTheme;
+  isPlainText?: boolean;
   onClose: () => void;
   onToast: (msg: string) => void;
 }
@@ -25,6 +26,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   markdown,
   docTitle,
   currentTheme,
+  isPlainText = false,
   onClose,
   onToast,
 }) => {
@@ -82,11 +84,17 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </span>
             <span className="fnos-export-row-body">
               <strong>PDF</strong>
-              <small>干净排版打印 / 另存为 PDF，完整保留公式、表格与流程图</small>
+              <small>
+                {isPlainText
+                  ? '干净打印 / 另存为 PDF'
+                  : '干净排版打印 / 另存为 PDF，完整保留公式、表格与流程图'}
+              </small>
             </span>
             <span className="fnos-export-row-ext">.pdf</span>
           </button>
 
+          {!isPlainText && (
+            <>
           <button
             type="button"
             className="fnos-export-row"
@@ -135,6 +143,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </span>
             <span className="fnos-export-row-ext">.docx</span>
           </button>
+            </>
+          )}
 
           <button
             type="button"
@@ -143,8 +153,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             onClick={() =>
               void runAction(
                 'md',
-                () => exportMarkdownFile(markdown, docTitle),
-                '已下载 Markdown 源文件',
+                () => exportMarkdownFile(markdown, docTitle, isPlainText),
+                isPlainText ? '已下载纯文本副本' : '已下载 Markdown 源文件',
               )
             }
           >
@@ -152,14 +162,19 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <FileDown size={18} />
             </span>
             <span className="fnos-export-row-body">
-              <strong>Markdown 副本</strong>
-              <small>下载当前完整 Markdown 文本（UTF-8）</small>
+              <strong>{isPlainText ? '纯文本副本' : 'Markdown 副本'}</strong>
+              <small>
+                {isPlainText
+                  ? '下载当前完整纯文本内容（UTF-8）'
+                  : '下载当前完整 Markdown 文本（UTF-8）'}
+              </small>
             </span>
-            <span className="fnos-export-row-ext">.md</span>
+            <span className="fnos-export-row-ext">{isPlainText ? '.txt' : '.md'}</span>
           </button>
         </div>
 
-        <div className="fnos-export-footer">
+        {!isPlainText && (
+          <div className="fnos-export-footer">
           <span className="fnos-export-opt-label">HTML 导出外观：</span>
           <div className="fnos-export-opt-pills">
             <button
@@ -177,7 +192,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               跟随当前主题
             </button>
           </div>
-        </div>
+          </div>
+        )}
       </div>
     </div>
   );

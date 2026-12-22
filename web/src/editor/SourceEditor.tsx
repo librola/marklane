@@ -7,6 +7,7 @@ export interface SourceEditorProps {
   editable: boolean;
   isDark: boolean;
   largeFileMode: boolean;
+  plainTextMode?: boolean;
   onChange: (next: string) => void;
   onScrollRatio?: (ratio: number) => void;
   externalScrollRatio?: number | null;
@@ -23,6 +24,7 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
   editable,
   isDark,
   largeFileMode,
+  plainTextMode = false,
   onChange,
   onScrollRatio,
   externalScrollRatio,
@@ -111,7 +113,7 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
         ),
       ];
 
-      if (!largeFileMode) {
+      if (!largeFileMode && !plainTextMode) {
         extensions.push(
           cmMd.markdown(),
           cmLang.syntaxHighlighting(cmLang.defaultHighlightStyle, { fallback: true }),
@@ -144,7 +146,7 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
       viewRef.current?.destroy();
       viewRef.current = null;
     };
-  }, [docKey, editable, isDark, largeFileMode]);
+  }, [docKey, editable, isDark, largeFileMode, plainTextMode]);
 
   useEffect(() => {
     const view = viewRef.current;

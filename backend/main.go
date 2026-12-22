@@ -40,7 +40,7 @@ tags: [fnOS, Markdown, WYSIWYG]
 
 - **极速启动与轻量运行**：Go 零依赖单二进制后端，无需额外安装 Node.js 运行时，冷启动毫秒级；前端 KaTeX / Mermaid / CodeMirror 6 / Word 导出全部按需加载。
 - **NAS 级数据安全**：多编码无损读写（UTF-8 / GBK / UTF-16）、原子写盘 + SHA-256 并发冲突拦截、大文件降级保护与按用户隔离的本地时光机快照。
-- **沉浸写作与导出**：MarkText 同款斜杠菜单 ` + "`/`" + `、表格快捷条、` + "`Ctrl+Shift+T`" + ` 一键中文排版、` + "`F11`" + ` 沉浸模式，以及 Typora 风格导出（PDF / HTML / Word / Markdown）。
+- **沉浸写作与纯文本兼容**：MarkText 同款斜杠菜单 ` + "`/`" + `、表格快捷条、` + "`F11`" + ` 沉浸模式、Typora 风格导出（PDF / HTML / Word / Markdown），以及 ` + "`.txt`" + ` 真·纯文本无损编辑模式。
 
 ## 1. 数学公式（KaTeX 实时渲染，点击可展开编辑）
 
@@ -82,6 +82,14 @@ flowchart LR
 	if _, err := os.Stat(sharedGuide); os.IsNotExist(err) {
 		text := "# 只读共享文档示例\n\n此目录在开发沙箱中模拟 **ACL 只读权限（readable=true, writable=false）**。\n\n你可以自由切换主题、查看大纲、复制排版或导出，但编辑与保存按钮会自动锁定为只读保护状态。\n"
 		if err := os.WriteFile(sharedGuide, []byte(text), 0o644); err != nil {
+			return err
+		}
+	}
+
+	plainTxt := filepath.Join(notesDir, "纯文本日志示例.txt")
+	if _, err := os.Stat(plainTxt); os.IsNotExist(err) {
+		txt := "# 这是一份纯文本 .txt 示例\n价格区间：$100 - $200\n**星号和井号保持原样，不会被当作 Markdown 渲染或改写**\n\n    保留缩进与连续空行。\n"
+		if err := os.WriteFile(plainTxt, []byte(txt), 0o644); err != nil {
 			return err
 		}
 	}

@@ -175,12 +175,15 @@ hr { border: none; border-top: 1px solid ${palette.border}; margin: 24px 0; }
   downloadBlob(new Blob([fullDoc], { type: 'text/html;charset=utf-8' }), `${cleanTitle}.html`);
 }
 
-export function exportMarkdownFile(markdown: string, title: string): void {
+export function exportMarkdownFile(
+  markdown: string,
+  title: string,
+  isPlainText = false,
+): void {
   const cleanTitle = title.replace(/\.[^.]+$/, '') || '未命名文档';
-  downloadBlob(
-    new Blob([markdown], { type: 'text/markdown;charset=utf-8' }),
-    `${cleanTitle}.md`,
-  );
+  const ext = isPlainText ? '.txt' : '.md';
+  const mime = isPlainText ? 'text/plain;charset=utf-8' : 'text/markdown;charset=utf-8';
+  downloadBlob(new Blob([markdown], { type: mime }), `${cleanTitle}${ext}`);
 }
 
 /**

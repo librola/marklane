@@ -6,10 +6,9 @@ import {
   joinFrontMatter,
   splitFrontMatter,
 } from '../web/src/editor/markdownCodec';
-import { formatChineseMarkdown } from '../web/src/editor/chineseFormat';
 import { renderMarkdownToCleanHtml } from '../web/src/editor/exportDocument';
 
-describe('markdownCodec, chineseFormat, and exportPublish', () => {
+describe('markdownCodec and exportDocument', () => {
   it('splits and rejoins YAML front matter losslessly', () => {
     const src = '---\ntitle: Demo\ntags: [a, b]\n---\n\n# 标题\n正文\n';
     const { frontMatter, body } = splitFrontMatter(src);
@@ -32,28 +31,6 @@ describe('markdownCodec, chineseFormat, and exportPublish', () => {
     const stats = computeDocumentStats('# 飞牛NAS\nHello world 测试文档');
     expect(stats.words).toBe(9);
     expect(stats.readingMinutes).toBe(1);
-  });
-
-  it('formats Chinese spacing and punctuation without corrupting code, URLs, or math', () => {
-    const raw = `---
-title: fnOS测试
----
-
-飞牛fnOS支持Markdown,非常好用!
-
-行内代码 \`飞牛fnOS\` 与链接 [官网](https://developer.fnnas.com/docs) 与公式 $a+b=1$ 保持原样。
-
-\`\`\`ts
-const label = "飞牛fnOS不该被改";
-\`\`\`
-`;
-    const formatted = formatChineseMarkdown(raw);
-    expect(formatted).toContain('title: fnOS测试');
-    expect(formatted).toContain('飞牛 fnOS 支持 Markdown，非常好用！');
-    expect(formatted).toContain('`飞牛fnOS`');
-    expect(formatted).toContain('https://developer.fnnas.com/docs');
-    expect(formatted).toContain('$a+b=1$');
-    expect(formatted).toContain('const label = "飞牛fnOS不该被改";');
   });
 
   it('renders clean export HTML and sanitizes XSS payloads', async () => {
