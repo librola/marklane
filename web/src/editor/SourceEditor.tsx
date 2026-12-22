@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import type { EditorView } from '@codemirror/view';
 
 export interface SourceEditorProps {
+  docKey: string;
   value: string;
   editable: boolean;
   isDark: boolean;
@@ -9,15 +10,15 @@ export interface SourceEditorProps {
   onChange: (next: string) => void;
   onScrollRatio?: (ratio: number) => void;
   externalScrollRatio?: number | null;
-  jumpToLine?: number | null;
+  jumpToLine?: { line: number; seq: number } | null;
 }
 
 /**
  * Lazy-loaded CodeMirror 6 source editor.
- * Automatically disables syntax highlighting & bracket matching on >2 MiB large files
- * (inspired by Open Markdown Lane & Blue Editor).
+ * Scopes undo history per `docKey` and disables heavy highlighting on >2 MiB large files.
  */
 export const SourceEditor: React.FC<SourceEditorProps> = ({
+  docKey,
   value,
   editable,
   isDark,
@@ -143,7 +144,7 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
       viewRef.current?.destroy();
       viewRef.current = null;
     };
-  }, [editable, isDark, largeFileMode]);
+  }, [docKey, editable, isDark, largeFileMode]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -172,9 +173,9 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
 
   useEffect(() => {
     const view = viewRef.current;
-    if (!view || !jumpToLine || jumpToLine < 1) return;
+    if (!view || !jumpToLine || jumpToLine.line < 1) return;
     const lineCount = view.state.doc.lines;
-    const clamped = Math.min(lineCount, Math.max(1, jumpToLine));
+    const clamped = Math.min(lineCount, Math.max(1, jumpToLine.line));
     const lineInfo = view.state.doc.line(clamped);
     view.dispatch({
       selection: { anchor: lineInfo.from },

@@ -1696,6 +1696,17 @@ body,
     border: none !important;
     padding: 0 !important;
     max-width: none !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+  }
+  .mu-float-wrapper,
+  .mu-front-button-wrapper,
+  .mu-table-drag-container {
+    display: none !important;
+  }
+  .fnos-muya-host .mu-container,
+  .fnos-muya-host .mu-container .katex {
+    color: #111827 !important;
   }
 }
 
@@ -1736,6 +1747,181 @@ body,
   display: none !important;
 }
 
+/* Fix @muyajs/core upstream CSS bug where icon wrappers use `overflow: auto`
+ * together with `left: -16px / -20px` + `drop-shadow(...)`, causing native
+ * browser scrollbars to render as gray capsules over every menu icon. */
+.mu-quick-insert .icon-container > i.icon,
+.mu-footnote-tool .icon-wrapper i.icon,
+.mu-link-tools li.item .icon-wrapper i.icon,
+.mu-icon-wrapper i.icon,
+.mu-front-menu li .icon-wrapper i.icon,
+.mu-preview-tools li.item .icon-wrapper i.icon,
+.mu-table-column-tools li.item .icon-wrapper i.icon,
+.mu-format-picker li.item .icon-wrapper i.icon,
+.mu-image-toolbar li.item .icon-wrapper i.icon {
+  overflow: hidden !important;
+}
+
+.mu-quick-insert .icon-container > i.icon > i[class^='icon-'] {
+  left: -16px !important;
+  filter: drop-shadow(16px 0) !important;
+  background-position: center !important;
+  background-size: 16px 16px !important;
+}
+
+.mu-float-wrapper {
+  background: var(--float-bg-color) !important;
+  border: 1px solid var(--float-border-color) !important;
+  box-shadow: var(--float-shadow) !important;
+  border-radius: 10px !important;
+}
+
+.mu-quick-insert {
+  width: 256px !important;
+  max-height: 300px !important;
+}
+
+.mu-quick-insert .title {
+  font-size: 11px !important;
+  color: var(--text-muted) !important;
+  padding: 10px 14px 6px !important;
+}
+
+.mu-quick-insert .item {
+  border-radius: 6px;
+  margin: 0 6px;
+}
+
+.mu-quick-insert .icon-container {
+  margin-left: 8px !important;
+  margin-right: 8px !important;
+}
+
+.mu-quick-insert .short-cut {
+  margin-right: 10px !important;
+}
+
+/* Typora-style Export Modal */
+.fnos-export-modal {
+  width: min(460px, 92vw);
+}
+
+.fnos-modal-subtitle {
+  display: block;
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.fnos-export-list {
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fnos-export-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--paper-bg);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.fnos-export-row:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--surface-hover);
+}
+
+.fnos-export-row:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.fnos-export-row-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.fnos-export-row-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fnos-export-row-body strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.fnos-export-row-body small {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.fnos-export-row-ext {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--code-bg);
+  flex-shrink: 0;
+}
+
+.fnos-export-footer {
+  padding: 12px 16px 16px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.fnos-export-opt-label {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.fnos-export-opt-pills {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.fnos-export-opt-pills button {
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.fnos-export-opt-pills button.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .fnos-image-auth-banner {
   max-width: var(--paper-max);
   margin: 0 auto 12px;
@@ -1749,11 +1935,4 @@ body,
   flex-wrap: wrap;
   gap: 10px;
   font-size: 13px;
-}
-
-.fnos-quote-pill {
-  position: fixed;
-  bottom: 44px;
-  right: 24px;
-  z-index: 65;
 }

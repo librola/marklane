@@ -4,6 +4,7 @@ import {
   Code2,
   Columns2,
   Command,
+  Download,
   Eye,
   FolderOpen,
   History,
@@ -13,7 +14,6 @@ import {
   Palette,
   PanelLeft,
   Save,
-  Send,
   Sparkles,
   X,
 } from 'lucide-react';
@@ -48,7 +48,7 @@ import { formatChineseMarkdown } from './editor/chineseFormat';
 import { WysiwygEditor } from './editor/WysiwygEditor';
 import { SourceEditor } from './editor/SourceEditor';
 import { Sidebar, type SidebarTab } from './components/Sidebar';
-import { PublishModal } from './components/PublishModal';
+import { ExportModal } from './components/ExportModal';
 import { HistoryModal } from './components/HistoryModal';
 import { ConflictModal } from './components/ConflictModal';
 import { CommandPalette, type PaletteCommand } from './components/CommandPalette';
@@ -82,6 +82,7 @@ interface OpenTab {
   saving: boolean;
   encoding: SupportedEncoding;
   lineEnding: LineEnding;
+  reloadRev: number;
 }
 
 export const App: React.FC = () => {
@@ -121,11 +122,10 @@ export const App: React.FC = () => {
 
   const [wysiwygScrollRatio, setWysiwygScrollRatio] = useState<number | null>(null);
   const [sourceScrollRatio, setSourceScrollRatio] = useState<number | null>(null);
-  const [headingJumpIndex, setHeadingJumpIndex] = useState<number | null>(null);
-  const [sourceJumpLine, setSourceJumpLine] = useState<number | null>(null);
+  const [headingJump, setHeadingJump] = useState<{ index: number; seq: number } | null>(null);
+  const [sourceJump, setSourceJump] = useState<{ line: number; seq: number } | null>(null);
 
-  const [publishOpen, setPublishOpen] = useState(false);
-  const [quoteSeed, setQuoteSeed] = useState<string | undefined>();
+  const [exportOpen, setExportOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
@@ -134,6 +134,8 @@ export const App: React.FC = () => {
 
   const toastTimerRef = useRef<number | null>(null);
   const autoSaveTimerRef = useRef<number | null>(null);
+  const themeMenuRef = useRef<HTMLDivElement | null>(null);
+  const jumpSeqRef = useRef(0);
 
   const activeTheme = useMemo(
     () => THEMES.find((t) => t.id === themeId) ?? THEMES[0]!,
@@ -156,6 +158,25 @@ export const App: React.FC = () => {
     localStorage.setItem('fnos-md:theme', themeId);
   }, [themeId, activeTheme.dark]);
 
+  // Close theme popover on outside click or Escape (works on touch screens too)
+  useEffect(() => {
+    if (!themeMenuOpen) return;
+    const onDocMouseDown = (e: MouseEvent) => {
+      if (themeMenuRef.current && !themeMenuRef.current.contains(e.target as Node)) {
+        setThemeMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setThemeMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDocMouseDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocMouseDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [themeMenuOpen]);
+
   const loadDirectory = useCallback(async (dirPath: string) => {
     try {
       const res = await api.listTree(dirPath);
@@ -175,7 +196,10 @@ export const App: React.FC = () => {
       const existing = tabs.find((t) => t.doc.path === filePath);
       if (existing && !opts?.encoding) {
         setActivePath(filePath);
-        if (opts?.jumpLine) setSourceJumpLine(opts.jumpLine);
+        if (opts?.jumpLine) {
+          jumpSeqRef.current += 1;
+          setSourceJump({ line: opts.jumpLine, seq: jumpSeqRef.current });
+        }
         return;
       }
 
@@ -185,6 +209,7 @@ export const App: React.FC = () => {
           entry: opts?.entry,
         });
         setTabs((prev) => {
+          const prevTab = prev.find((t) => t.doc.path === doc.path);
           const filtered = prev.filter((t) => t.doc.path !== doc.path);
           return [
             ...filtered,
@@ -195,6 +220,7 @@ export const App: React.FC = () => {
               saving: false,
               encoding: doc.encoding,
               lineEnding: doc.lineEnding,
+              reloadRev: (prevTab?.reloadRev ?? 0) + 1,
             },
           ];
         });
@@ -204,7 +230,8 @@ export const App: React.FC = () => {
           showToast('检测到大文件（>2 MiB），已自动切换至轻量源码模式以保障流畅');
         }
         if (opts?.jumpLine) {
-          setSourceJumpLine(opts.jumpLine);
+          jumpSeqRef.current += 1;
+          setSourceJump({ line: opts.jumpLine, seq: jumpSeqRef.current });
         }
         if (window.innerWidth < 768) {
           setSidebarOpen(false);
@@ -442,7 +469,7 @@ export const App: React.FC = () => {
       } else if (mod && e.key.toLowerCase() === 's') {
         e.preventDefault();
         void saveActiveTab();
-      } else if (mod && e.key.toLowerCase() === 'k') {
+      } else if (mod && e.shiftKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
         setPaletteOpen((v) => !v);
       } else if (mod && e.key === '/') {
@@ -458,10 +485,9 @@ export const App: React.FC = () => {
       } else if (mod && e.shiftKey && e.key.toLowerCase() === 't') {
         e.preventDefault();
         handleChineseFormat();
-      } else if (mod && e.shiftKey && e.key.toLowerCase() === 'c') {
+      } else if (mod && e.shiftKey && e.key.toLowerCase() === 'e') {
         e.preventDefault();
-        setQuoteSeed(undefined);
-        setPublishOpen(true);
+        if (activeTab) setExportOpen(true);
       } else if (mod && e.shiftKey && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setSidebarOpen(true);
@@ -472,7 +498,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [saveActiveTab, handleChineseFormat, immersive]);
+  }, [saveActiveTab, handleChineseFormat, immersive, activeTab]);
 
   // File & folder operations
   const handleToggleDir = async (dirPath: string) => {
@@ -590,10 +616,13 @@ export const App: React.FC = () => {
       await api.deleteEntry(entry.path);
       const parentDir = entry.path.slice(0, entry.path.lastIndexOf('/'));
       if (parentDir) await loadDirectory(parentDir);
-      setTabs((prev) => prev.filter((t) => t.doc.path !== entry.path));
-      if (activePath === entry.path) {
-        setActivePath(tabs.find((t) => t.doc.path !== entry.path)?.doc.path ?? null);
-      }
+      setTabs((prev) => {
+        const remaining = prev.filter((t) => t.doc.path !== entry.path);
+        if (activePath === entry.path) {
+          setActivePath(remaining[remaining.length - 1]?.doc.path ?? null);
+        }
+        return remaining;
+      });
       showToast(`已删除 ${entry.name}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : '删除失败');
@@ -672,7 +701,7 @@ export const App: React.FC = () => {
       { id: 'focus', category: '写作', label: `${focusMode ? '关闭' : '开启'}专注模式（淡化非当前段）`, run: () => setFocusMode((v) => !v) },
       { id: 'typewriter', category: '写作', label: `${typewriterMode ? '关闭' : '开启'}打字机模式（光标居中）`, run: () => setTypewriterMode((v) => !v) },
       { id: 'cn-fmt', category: '排版', label: '中文一键排版（中英空格与全角标点）', shortcut: 'Ctrl+Shift+T', run: handleChineseFormat },
-      { id: 'publish', category: '发布', label: '一稿多发 / 导出 Word·HTML·PDF / 金句卡', shortcut: 'Ctrl+Shift+C', run: () => setPublishOpen(true) },
+      { id: 'export', category: '导出', label: '导出文档（PDF / HTML / Word / Markdown）', shortcut: 'Ctrl+Shift+E', run: () => { if (activeTab) setExportOpen(true); } },
       { id: 'history', category: '保护', label: '打开本地时光机（历史快照与 Diff）', run: () => setHistoryOpen(true) },
       { id: 'auth-dir', category: '飞牛', label: '授权新的 NAS 笔记目录', run: () => void handleAuthorizeUserFolder() },
       ...THEMES.map((t) => ({
@@ -682,7 +711,7 @@ export const App: React.FC = () => {
         run: () => setThemeId(t.id),
       })),
     ],
-    [saveActiveTab, focusMode, typewriterMode, handleChineseFormat],
+    [saveActiveTab, focusMode, typewriterMode, handleChineseFormat, activeTab],
   );
 
   // Split drag handler
@@ -786,6 +815,7 @@ export const App: React.FC = () => {
             type="button"
             className="fnos-icon-btn"
             onClick={handleChineseFormat}
+            disabled={!activeTab || !activeTab.doc.permissions.writable}
             title="中文一键排版 (Ctrl+Shift+T)"
           >
             <Sparkles size={15} />
@@ -804,18 +834,15 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="fnos-icon-text-btn"
-            onClick={() => {
-              setQuoteSeed(undefined);
-              setPublishOpen(true);
-            }}
+            onClick={() => setExportOpen(true)}
             disabled={!activeTab}
-            title="一稿多发与导出 (Ctrl+Shift+C)"
+            title="导出文档 (Ctrl+Shift+E)"
           >
-            <Send size={14} />
-            <span className="hide-mobile">发布</span>
+            <Download size={14} />
+            <span className="hide-mobile">导出</span>
           </button>
 
-          <div className="fnos-theme-picker-wrap">
+          <div className="fnos-theme-picker-wrap" ref={themeMenuRef}>
             <button
               type="button"
               className="fnos-icon-btn"
@@ -825,7 +852,7 @@ export const App: React.FC = () => {
               <Palette size={15} />
             </button>
             {themeMenuOpen && (
-              <div className="fnos-theme-popover" onMouseLeave={() => setThemeMenuOpen(false)}>
+              <div className="fnos-theme-popover">
                 <div className="fnos-theme-grid">
                   {THEMES.map((t) => (
                     <button
@@ -863,7 +890,7 @@ export const App: React.FC = () => {
             type="button"
             className="fnos-icon-btn"
             onClick={() => setPaletteOpen(true)}
-            title="命令面板 (Ctrl+K)"
+            title="命令面板 (Ctrl+Shift+P)"
           >
             <Command size={15} />
           </button>
@@ -907,8 +934,10 @@ export const App: React.FC = () => {
             onRenameEntry={(entry) => void handleRenameEntry(entry)}
             onDeleteEntry={(entry) => void handleDeleteEntry(entry)}
             onJumpOutline={(item: OutlineItem) => {
-              setHeadingJumpIndex(item.index);
-              setSourceJumpLine(item.line);
+              jumpSeqRef.current += 1;
+              const seq = jumpSeqRef.current;
+              setHeadingJump({ index: item.index, seq });
+              setSourceJump({ line: item.line, seq });
             }}
             onSearch={(q, opts) => void handleSearch(q, opts)}
             onSelectSearchHit={(hit) => void openDocument(hit.path, { jumpLine: hit.line })}
@@ -962,7 +991,7 @@ export const App: React.FC = () => {
                   >
                     <WysiwygEditor
                       markdown={activeTab.content}
-                      docKey={`${activeTab.doc.path}:${activeTab.doc.sha256}`}
+                      docKey={`${activeTab.doc.path}:${activeTab.reloadRev}`}
                       docPath={activeTab.doc.path}
                       editable={activeTab.doc.permissions.writable}
                       isDark={activeTheme.dark}
@@ -973,13 +1002,9 @@ export const App: React.FC = () => {
                         if (syncScroll && viewMode === 'split') setSourceScrollRatio(ratio);
                       }}
                       externalScrollRatio={syncScroll ? wysiwygScrollRatio : null}
-                      scrollToHeadingIndex={headingJumpIndex}
+                      headingJump={headingJump}
                       onUploadImage={handleUploadImage}
                       onRequestAuthorizeParentDir={(p, s) => void handleAuthorizeParentForImage(p, s)}
-                      onCreateQuoteCard={(selected) => {
-                        setQuoteSeed(selected);
-                        setPublishOpen(true);
-                      }}
                     />
                   </div>
                 )}
@@ -999,6 +1024,7 @@ export const App: React.FC = () => {
                     style={viewMode === 'split' ? { width: `${100 - splitRatio}%` } : undefined}
                   >
                     <SourceEditor
+                      docKey={`${activeTab.doc.path}:${activeTab.reloadRev}`}
                       value={activeTab.content}
                       editable={activeTab.doc.permissions.writable}
                       isDark={activeTheme.dark}
@@ -1008,7 +1034,7 @@ export const App: React.FC = () => {
                         if (syncScroll && viewMode === 'split') setWysiwygScrollRatio(ratio);
                       }}
                       externalScrollRatio={syncScroll ? sourceScrollRatio : null}
-                      jumpToLine={sourceJumpLine}
+                      jumpToLine={sourceJump}
                     />
                   </div>
                 )}
@@ -1109,7 +1135,9 @@ export const App: React.FC = () => {
                     <button
                       type="button"
                       className="fnos-status-toggle"
+                      disabled={!activeTab.doc.permissions.writable}
                       onClick={() => {
+                        if (!activeTab.doc.permissions.writable) return;
                         const nextLe: LineEnding = activeTab.lineEnding === 'LF' ? 'CRLF' : 'LF';
                         setTabs((prev) =>
                           prev.map((t) =>
@@ -1132,13 +1160,12 @@ export const App: React.FC = () => {
       </div>
 
       {/* Modals */}
-      <PublishModal
-        open={publishOpen}
+      <ExportModal
+        open={exportOpen}
         markdown={activeTab?.content ?? ''}
         docTitle={activeTab?.doc.name ?? '未命名'}
-        initialQuoteText={quoteSeed}
-        onFormatChinese={handleChineseFormat}
-        onClose={() => setPublishOpen(false)}
+        currentTheme={themeId}
+        onClose={() => setExportOpen(false)}
         onToast={showToast}
       />
 
@@ -1173,6 +1200,7 @@ export const App: React.FC = () => {
                       sha256: conflict.diskSha256,
                       mtimeMs: conflict.diskMtimeMs,
                     },
+                    reloadRev: t.reloadRev + 1,
                   }
                 : t,
             ),

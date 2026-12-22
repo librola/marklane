@@ -13,10 +13,10 @@
   - **原子保存 + 并发冲突拦截**：保存前校验磁盘 SHA-256，相邻临时文件写入 + `fsync` + 二次校验后原子 `rename`；若文件已被 SMB 或其他终端修改，立即弹出对比弹窗阻止静默覆盖；
   - **多编码无损保留**：基于 `golang.org/x/text` 支持 UTF-8 / UTF-8 BOM / UTF-16LE / UTF-16BE / GB18030 / GBK / Big5 / Shift-JIS / Windows-1252 探测与往返无损检查（无法表示的字符拒绝静默丢字），原样保留 LF / CRLF；
   - **本地时光机**：按可信网关 UID 隔离存储于 `TRIM_PKGVAR/history/`，内容寻址去重、最多保留 100 份快照，支持逐行红绿 Diff 对比与一键恢复（恢复前自动备份当前稿）。
-- **写作与发布闭环**：
+- **专注写作与 Typora 风格导出**：
   - 原创极简三套主题（浅色 / 护眼 / 深色，自动跟随 fnOS 系统明暗模式）、三档版心宽度、专注/打字机模式与 `F11` 沉浸模式；
-  - 中文一键排版（`Ctrl+Shift+T`）、大纲跳转（`Ctrl+J`）、工作区正则全文搜索（`Ctrl+Shift+F`）、命令面板（`Ctrl+K`）；
-  - 一稿多发与导出工作台（`Ctrl+Shift+C`）：375px 手机框预览、一键复制微信公众号（外链转脚注）/ 知乎 / 掘金、免依赖导出单文件 HTML / Word (`.docx`) / 干净 PDF / 2× 金句卡片 PNG。
+  - 中文一键排版（`Ctrl+Shift+T`）、大纲跳转（`Ctrl+J`）、工作区正则全文搜索（`Ctrl+Shift+F`）、命令面板（`Ctrl+Shift+P`）；
+  - Typora 风格导出面板（`Ctrl+Shift+E`）：支持干净 PDF 打印、含 KaTeX 数学公式的单文件 HTML、纯本地 Word (`.docx`) 与 Markdown 源文件导出。
 
 ---
 

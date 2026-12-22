@@ -7,7 +7,7 @@ import {
   splitFrontMatter,
 } from '../web/src/editor/markdownCodec';
 import { formatChineseMarkdown } from '../web/src/editor/chineseFormat';
-import { buildPublishHtml } from '../web/src/editor/exportPublish';
+import { renderMarkdownToCleanHtml } from '../web/src/editor/exportDocument';
 
 describe('markdownCodec, chineseFormat, and exportPublish', () => {
   it('splits and rejoins YAML front matter losslessly', () => {
@@ -56,12 +56,11 @@ const label = "飞牛fnOS不该被改";
     expect(formatted).toContain('const label = "飞牛fnOS不该被改";');
   });
 
-  it('converts external links to numbered footnotes for WeChat publish and sanitizes XSS', () => {
-    const md = '欢迎访问 [飞牛开发者中心](https://developer.fnnas.com) <script>alert(1)</script>';
-    const res = buildPublishHtml(md, 'wechat');
-    expect(res.footnotesCount).toBe(1);
-    expect(res.html).toContain('[1]');
-    expect(res.html).toContain('https://developer.fnnas.com');
-    expect(res.html).not.toContain('<script>');
+  it('renders clean export HTML and sanitizes XSS payloads', async () => {
+    const md = '# 标题\n\n欢迎访问 [飞牛开发者中心](https://developer.fnnas.com) <script>alert(1)</script>';
+    const html = await renderMarkdownToCleanHtml(md);
+    expect(html).toContain('<h1');
+    expect(html).toContain('https://developer.fnnas.com');
+    expect(html).not.toContain('<script>');
   });
 });

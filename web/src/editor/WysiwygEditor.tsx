@@ -33,10 +33,9 @@ export interface WysiwygEditorProps {
   onChangeMarkdown: (nextMarkdown: string) => void;
   onScrollRatio?: (ratio: number) => void;
   externalScrollRatio?: number | null;
-  scrollToHeadingIndex?: number | null;
+  headingJump?: { index: number; seq: number } | null;
   onUploadImage?: (file: File) => Promise<string | null>;
   onRequestAuthorizeParentDir: (parentDir: string, semanticParentDir?: string) => void;
-  onCreateQuoteCard?: (selectedText: string) => void;
 }
 
 let muyaPluginsRegistered = false;
@@ -91,10 +90,9 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
   onChangeMarkdown,
   onScrollRatio,
   externalScrollRatio,
-  scrollToHeadingIndex,
+  headingJump,
   onUploadImage,
   onRequestAuthorizeParentDir,
-  onCreateQuoteCard,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -115,9 +113,9 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
   editableRef.current = editable;
 
   const [imageAuthBanner, setImageAuthBanner] = useState<ImageAuthBanner | null>(null);
-  const [selectedQuote, setSelectedQuote] = useState<string>('');
 
-  // Mount / remount Muya when document identity or theme polarity changes (for Mermaid/Vega theme)
+  // Mount / remount Muya ONLY when document identity/reloadRev or theme polarity changes
+  // (never on ordinary Ctrl+S / auto-save so cursor, focus, and undo history stay intact).
   useEffect(() => {
     const container = hostRef.current;
     if (!container) return;
@@ -125,7 +123,6 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
     registerMuyaPluginsOnce();
     setImageAuthBanner(null);
 
-    // Muya calls target.replaceWith(domNode), so mount on a fresh imperative child div.
     const mountDiv = document.createElement('div');
     container.replaceChildren(mountDiv);
 
@@ -144,7 +141,7 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
       mermaidTheme: isDark ? 'dark' : 'default',
       vegaTheme: isDark ? 'dark' : 'latimes',
       spellcheckEnabled: false,
-      hideQuickInsertHint: !editable,
+      hideQuickInsertHint: !editableRef.current,
       disableHtml: false,
     });
 
@@ -152,8 +149,10 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
     muyaRef.current = muya;
     lastSyncedMdRef.current = markdown;
 
-    // Enforce read-only ACL cleanly on Muya's contenteditable root
     muya.domNode.setAttribute('contenteditable', editableRef.current ? 'true' : 'false');
+    if (!editableRef.current) {
+      muya.domNode.classList.add('mu-readonly');
+    }
 
     // Patch Muya's renderer.loadImageAsync so relative NAS images load via authenticated
     // /app/fnos-md-editor/api/image proxy without mutating the Markdown source text.
@@ -179,7 +178,6 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
           !/^(?:https?:|data:|blob:|\/app\/fnos-md-editor\/api\/image)/i.test(rawSrc)
         ) {
           const proxySrc = api.buildImageProxyUrl(currentDocPath, rawSrc);
-          // Probe asynchronously if proxy returns IMAGE_DIR_NOT_AUTHORIZED for single-file entry
           void fetch(proxySrc, { method: 'GET' })
             .then(async (res) => {
               if (res.status === 403) {
@@ -214,7 +212,6 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
     };
 
     const handleSelectionChange = () => {
-      // Typewriter scrolling
       if (typewriterRef.current && scrollRef.current) {
         const sel = window.getSelection();
         if (sel && sel.rangeCount > 0) {
@@ -228,13 +225,9 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
           }
         }
       }
-
-      // Track selection text for quick quote-card button
-      const text = window.getSelection()?.toString().trim() ?? '';
-      setSelectedQuote(text.length >= 4 && text.length <= 500 ? text : '');
     };
 
-    // Intercept image clipboard paste and upload to NAS <doc>.assets/
+    // Intercept pasted images, upload to NAS <doc>.assets/, and insert at the current cursor block
     const handlePaste = (event: ClipboardEvent) => {
       if (!editableRef.current || !onUploadRef.current) return;
       const items = event.clipboardData?.items;
@@ -247,10 +240,33 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
           event.stopPropagation();
           void onUploadRef.current(file).then((relPath) => {
             if (!relPath) return;
-            const current = muya.getMarkdown();
             const alt = file.name?.replace(/\.[^.]+$/, '') || 'image';
-            const snippet = `\n\n![${alt}](${relPath})\n`;
-            const next = current.endsWith('\n') ? `${current}${snippet.trimStart()}` : `${current}${snippet}`;
+            const imgMd = `![${alt}](${relPath})`;
+            const activeBlock = muya.editor?.activeContentBlock as unknown as {
+              text?: string;
+              getCursor?: () => { start: { offset: number }; end: { offset: number } } | null;
+              setCursor?: (start: number, end: number, needUpdate?: boolean) => void;
+            } | null;
+
+            if (activeBlock && typeof activeBlock.text === 'string' && activeBlock.setCursor) {
+              const cursor = activeBlock.getCursor?.();
+              const startOff = cursor?.start?.offset ?? activeBlock.text.length;
+              const endOff = cursor?.end?.offset ?? startOff;
+              activeBlock.text =
+                activeBlock.text.slice(0, startOff) + imgMd + activeBlock.text.slice(endOff);
+              const nextPos = startOff + imgMd.length;
+              activeBlock.setCursor(nextPos, nextPos, true);
+              const nextMd = muya.getMarkdown();
+              lastSyncedMdRef.current = nextMd;
+              onChangeRef.current(nextMd);
+              return;
+            }
+
+            // Fallback: append if no active block is focused
+            const current = muya.getMarkdown();
+            const next = current.endsWith('\n')
+              ? `${current}\n${imgMd}\n`
+              : `${current}\n\n${imgMd}\n`;
             lastSyncedMdRef.current = next;
             muya.setContent(next, true);
             onChangeRef.current(next);
@@ -334,15 +350,13 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
     return () => window.clearTimeout(timer);
   }, [externalScrollRatio]);
 
-  // Jump to outline heading
+  // Jump to outline heading (re-triggers even if user clicks the same heading again)
   useEffect(() => {
-    if (scrollToHeadingIndex === null || scrollToHeadingIndex === undefined || !scrollRef.current) {
-      return;
-    }
+    if (!headingJump || !scrollRef.current) return;
     const headings = scrollRef.current.querySelectorAll('h1, h2, h3, h4, h5, h6');
-    const target = headings[scrollToHeadingIndex] as HTMLElement | undefined;
+    const target = headings[headingJump.index] as HTMLElement | undefined;
     target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }, [scrollToHeadingIndex]);
+  }, [headingJump]);
 
   return (
     <div
@@ -371,22 +385,6 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
             }
           >
             一键授权所在目录
-          </button>
-        </div>
-      )}
-
-      {selectedQuote && onCreateQuoteCard && (
-        <div className="fnos-quote-pill">
-          <button
-            type="button"
-            className="fnos-mini-btn primary"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => {
-              onCreateQuoteCard(selectedQuote);
-              setSelectedQuote('');
-            }}
-          >
-            将选中内容生成金句卡
           </button>
         </div>
       )}

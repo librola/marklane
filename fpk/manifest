@@ -1,5 +1,5 @@
 appname=fnos-md-editor
-version=1.0.1
+version=1.0.2
 display_name=飞牛 Markdown 编辑器
 desc=零依赖极速所见即所得 Markdown 编辑器（Go 静态单二进制后端 + MarkText @muyajs/core 与 CodeMirror 6 双引擎），支持实时公式与标记展开编辑、多编码无损读写、原子保存防冲突与本地时光机。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=fnos-md-editor.main
 ctl_stop=true
 checkport=false
 micro_app=true
-changelog=v1.0.1：修复统一网关无末尾斜杠入口资源路径导致的白屏问题；升级为 MarkText 官方 @muyajs/core 编辑内核，支持实时 KaTeX 公式、Markdown 标记展开编辑与 Mermaid 流程图渲染；零依赖 Go 静态单二进制后端。
+changelog=v1.0.2：精简移除一键发布与金句卡片，新增 Typora 风格导出（PDF/HTML 含公式/Word/Markdown）；修复 Muya `/` 菜单及全部浮层图标被滚动条遮挡的问题；修复自动保存重建编辑器丢失光标、粘贴图片插入光标位置、Cmd+K 快捷键冲突与大纲重复跳转等多项体验问题。
