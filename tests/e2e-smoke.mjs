@@ -32,7 +32,7 @@ async function waitForSocket(socketPath, timeoutMs = 8000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     try {
-      const res = await unixGet(socketPath, '/app/fnos-md-editor/health');
+      const res = await unixGet(socketPath, '/app/marklane-md/health');
       if (res.status === 200) return res;
     } catch {
       await new Promise((r) => setTimeout(r, 120));
@@ -43,7 +43,7 @@ async function waitForSocket(socketPath, timeoutMs = 8000) {
 
 // Use short /tmp directory so Unix socket path stays well below macOS 104-byte sun_path limit
 const tmpDir = await fs.mkdtemp('/tmp/fnos-go-smoke-');
-const binPath = path.join(tmpDir, 'fnos-md-editor');
+const binPath = path.join(tmpDir, 'marklane-md');
 const socketPath = path.join(tmpDir, 'app.sock');
 
 const buildRes = spawnSync('go', ['build', '-o', binPath, '.'], {
@@ -75,7 +75,7 @@ try {
   const health = await waitForSocket(socketPath);
   if (!JSON.parse(health.body).ok) throw new Error('Health payload not ok');
 
-  const indexRes = await unixGet(socketPath, '/app/fnos-md-editor');
+  const indexRes = await unixGet(socketPath, '/app/marklane-md');
   if (indexRes.status !== 200 || !indexRes.body.includes('<!doctype html>')) {
     throw new Error(`Unexpected no-slash index.html response: ${indexRes.status}`);
   }
@@ -84,7 +84,7 @@ try {
     throw new Error('index.html has no asset references');
   }
   for (const ref of assetRefs) {
-    if (!ref.startsWith('/app/fnos-md-editor/assets/') && ref !== '/app/fnos-md-editor/icon.svg') {
+    if (!ref.startsWith('/app/marklane-md/assets/') && ref !== '/app/marklane-md/icon.svg') {
       throw new Error(`Asset ref must use absolute gateway prefix to avoid no-slash 404: ${ref}`);
     }
     const assetRes = await unixGet(socketPath, ref);
@@ -93,22 +93,22 @@ try {
     }
   }
 
-  const openRes = await unixGet(socketPath, '/app/fnos-md-editor/open?path=/vol1/1000/test.md');
+  const openRes = await unixGet(socketPath, '/app/marklane-md/open?path=/vol1/1000/test.md');
   if (openRes.status !== 200 || !openRes.body.includes('<!doctype html>')) {
     throw new Error(`Unexpected /open route response: ${openRes.status}`);
   }
 
-  const cbRes = await unixGet(socketPath, '/app/fnos-md-editor/callback.html');
+  const cbRes = await unixGet(socketPath, '/app/marklane-md/callback.html');
   if (cbRes.status !== 200 || !cbRes.body.includes('授权回调')) {
     throw new Error(`Unexpected callback.html response: ${cbRes.status}`);
   }
 
-  const meRes = await unixGet(socketPath, '/app/fnos-md-editor/api/me');
+  const meRes = await unixGet(socketPath, '/app/marklane-md/api/me');
   if (meRes.status !== 200 || !JSON.parse(meRes.body).devMode) {
     throw new Error(`Unexpected /api/me response: ${meRes.status}`);
   }
 
-  const rootsRes = await unixGet(socketPath, '/app/fnos-md-editor/api/roots');
+  const rootsRes = await unixGet(socketPath, '/app/marklane-md/api/roots');
   const rootsJson = JSON.parse(rootsRes.body);
   if (rootsRes.status !== 200 || rootsJson.userRoots.length === 0) {
     throw new Error(`Unexpected /api/roots response: ${rootsRes.body}`);

@@ -81,8 +81,8 @@ if (fnpackBin) {
 const isSigned = hasCert && !forceNoSign;
 const suffix = isSigned ? '' : '-unsigned';
 const TARGETS = [
-  { platform: 'x86', goarch: 'amd64', outName: `fnos-md-editor-${appVersion}-x86${suffix}.fpk` },
-  { platform: 'arm', goarch: 'arm64', outName: `fnos-md-editor-${appVersion}-arm${suffix}.fpk` },
+  { platform: 'x86', goarch: 'amd64', outName: `marklane-md-${appVersion}-x86${suffix}.fpk` },
+  { platform: 'arm', goarch: 'arm64', outName: `marklane-md-${appVersion}-arm${suffix}.fpk` },
 ];
 
 function normalizePermissions(dir) {
@@ -127,7 +127,7 @@ try {
     fs.rmSync(serverDir, { recursive: true, force: true });
     fs.mkdirSync(serverDir, { recursive: true });
 
-    const outBin = path.join(serverDir, 'fnos-md-editor');
+    const outBin = path.join(serverDir, 'marklane-md');
     run('go', ['build', '-trimpath', '-ldflags', '-s -w', '-o', outBin, '.'], {
       cwd: backendDir,
       env: {
@@ -166,7 +166,7 @@ try {
     }
     run(fnpackBin, packArgs, { cwd: workOutDir });
 
-    const generatedFpk = path.join(workOutDir, 'fnos-md-editor.fpk');
+    const generatedFpk = path.join(workOutDir, 'marklane-md.fpk');
     const finalDest = path.join(rootDir, target.outName);
     fs.copyFileSync(generatedFpk, finalDest);
     const fpkStat = fs.statSync(finalDest);
@@ -179,8 +179,8 @@ try {
   if (fnpackBin && !validateOnly) {
     const expectedNames = new Set(TARGETS.map((t) => t.outName));
     const versionedPattern = isSigned
-      ? /^fnos-md-editor-\d+\.\d+\.\d+-(x86|arm)(-unsigned)?\.fpk$/
-      : /^fnos-md-editor-\d+\.\d+\.\d+-(x86|arm)-unsigned\.fpk$/;
+      ? /^marklane-md-\d+\.\d+\.\d+-(x86|arm)(-unsigned)?\.fpk$/
+      : /^marklane-md-\d+\.\d+\.\d+-(x86|arm)-unsigned\.fpk$/;
     for (const file of fs.readdirSync(rootDir)) {
       if (versionedPattern.test(file) && !expectedNames.has(file)) {
         fs.rmSync(path.join(rootDir, file), { force: true });

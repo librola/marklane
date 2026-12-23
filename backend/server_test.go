@@ -106,7 +106,7 @@ func TestServerAndUnixSocketTrimAPIIntegration(t *testing.T) {
 	go func() { _ = mockSrv.Serve(ln) }()
 	defer mockSrv.Close()
 
-	trimClient := NewUnixSocketTrimClient("fnos-md-editor", mockSocket)
+	trimClient := NewUnixSocketTrimClient("marklane-md", mockSocket)
 
 	// Non-whitelisted req must be rejected client-side
 	if err := trimClient.callTrimAPI("trim.evil.exec", nil, nil); err == nil {
@@ -114,8 +114,8 @@ func TestServerAndUnixSocketTrimAPIIntegration(t *testing.T) {
 	}
 
 	app := NewAppServer(ServerConfig{
-		AppName:        "fnos-md-editor",
-		GatewayPrefix:  "/app/fnos-md-editor",
+		AppName:        "marklane-md",
+		GatewayPrefix:  "/app/marklane-md",
 		WwwDir:         wwwDir,
 		DataDir:        dataDir,
 		DevMode:        false,
@@ -144,12 +144,12 @@ func TestServerAndUnixSocketTrimAPIIntegration(t *testing.T) {
 	}
 
 	// 1. Health check works without auth
-	if rec := doReq(http.MethodGet, "/app/fnos-md-editor/health", nil, nil); rec.Code != http.StatusOK {
+	if rec := doReq(http.MethodGet, "/app/marklane-md/health", nil, nil); rec.Code != http.StatusOK {
 		t.Fatalf("expected health 200, got %d", rec.Code)
 	}
 
 	// 2. Missing X-Trim-Userid returns 401
-	if rec := doReq(http.MethodGet, "/app/fnos-md-editor/api/me", nil, nil); rec.Code != http.StatusUnauthorized {
+	if rec := doReq(http.MethodGet, "/app/marklane-md/api/me", nil, nil); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 without header, got %d", rec.Code)
 	}
 
@@ -160,17 +160,17 @@ func TestServerAndUnixSocketTrimAPIIntegration(t *testing.T) {
 	}
 
 	// 3. Regular user cannot delete shared folder
-	if rec := doReq(http.MethodDelete, "/app/fnos-md-editor/api/roots/shared", map[string]any{"path": sharedDir}, userHeaders); rec.Code != http.StatusForbidden {
+	if rec := doReq(http.MethodDelete, "/app/marklane-md/api/roots/shared", map[string]any{"path": sharedDir}, userHeaders); rec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for non-admin shared root delete, got %d", rec.Code)
 	}
 
 	// 4. Read-only shared doc opens as read-only and blocks PUT
 	sharedDoc := filepath.Join(sharedDir, "guide.md")
-	recOpenRo := doReq(http.MethodGet, "/app/fnos-md-editor/api/file?path="+url.QueryEscape(sharedDoc), nil, userHeaders)
+	recOpenRo := doReq(http.MethodGet, "/app/marklane-md/api/file?path="+url.QueryEscape(sharedDoc), nil, userHeaders)
 	if recOpenRo.Code != http.StatusOK {
 		t.Fatalf("expected 200 opening read-only doc, got %d: %s", recOpenRo.Code, recOpenRo.Body.String())
 	}
-	if recPutRo := doReq(http.MethodPut, "/app/fnos-md-editor/api/file", map[string]any{
+	if recPutRo := doReq(http.MethodPut, "/app/marklane-md/api/file", map[string]any{
 		"path": sharedDoc, "content": "hack", "encoding": "utf-8", "lineEnding": "LF",
 	}, userHeaders); recPutRo.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 writing read-only doc, got %d", recPutRo.Code)
@@ -178,7 +178,7 @@ func TestServerAndUnixSocketTrimAPIIntegration(t *testing.T) {
 
 	// 5. Writable doc open -> atomic save -> Time Machine -> full-text search
 	helloDoc := filepath.Join(userNotesDir, "hello.md")
-	recOpen := doReq(http.MethodGet, "/app/fnos-md-editor/api/file?path="+url.QueryEscape(helloDoc), nil, userHeaders)
+	recOpen := doReq(http.MethodGet, "/app/marklane-md/api/file?path="+url.QueryEscape(helloDoc), nil, userHeaders)
 	if recOpen.Code != http.StatusOK {
 		t.Fatalf("expected 200 opening writable doc, got %d", recOpen.Code)
 	}
@@ -186,7 +186,7 @@ func TestServerAndUnixSocketTrimAPIIntegration(t *testing.T) {
 	_ = json.Unmarshal(recOpen.Body.Bytes(), &openData)
 	sha := openData["sha256"].(string)
 
-	recSave := doReq(http.MethodPut, "/app/fnos-md-editor/api/file", map[string]any{
+	recSave := doReq(http.MethodPut, "/app/marklane-md/api/file", map[string]any{
 		"path":           helloDoc,
 		"content":        "# 你好飞牛\n\n已更新内容 AlphaBeta\n",
 		"encoding":       "utf-8",
@@ -197,46 +197,46 @@ func TestServerAndUnixSocketTrimAPIIntegration(t *testing.T) {
 		t.Fatalf("expected 200 saving doc, got %d: %s", recSave.Code, recSave.Body.String())
 	}
 
-	recHist := doReq(http.MethodGet, "/app/fnos-md-editor/api/history?path="+url.QueryEscape(helloDoc), nil, userHeaders)
+	recHist := doReq(http.MethodGet, "/app/marklane-md/api/history?path="+url.QueryEscape(helloDoc), nil, userHeaders)
 	if recHist.Code != http.StatusOK || !strings.Contains(recHist.Body.String(), "snapshots") {
 		t.Fatalf("unexpected history response: %d %s", recHist.Code, recHist.Body.String())
 	}
 
-	recSearch := doReq(http.MethodGet, "/app/fnos-md-editor/api/search?root="+url.QueryEscape(userNotesDir)+"&q=AlphaBeta", nil, userHeaders)
+	recSearch := doReq(http.MethodGet, "/app/marklane-md/api/search?root="+url.QueryEscape(userNotesDir)+"&q=AlphaBeta", nil, userHeaders)
 	if recSearch.Code != http.StatusOK || !strings.Contains(recSearch.Body.String(), "hello.md") {
 		t.Fatalf("unexpected search response: %d %s", recSearch.Code, recSearch.Body.String())
 	}
 
 	// 6. SVG image must include sandbox CSP
-	recSVG := doReq(http.MethodGet, "/app/fnos-md-editor/api/image?docPath="+url.QueryEscape(helloDoc)+"&src=./diagram.svg", nil, userHeaders)
+	recSVG := doReq(http.MethodGet, "/app/marklane-md/api/image?docPath="+url.QueryEscape(helloDoc)+"&src=./diagram.svg", nil, userHeaders)
 	if recSVG.Code != http.StatusOK || !strings.Contains(recSVG.Header().Get("Content-Security-Policy"), "sandbox") {
 		t.Fatalf("expected sandboxed SVG 200, got %d csp=%q", recSVG.Code, recSVG.Header().Get("Content-Security-Policy"))
 	}
 
 	// 7. Single-file open followed by relative image returns IMAGE_DIR_NOT_AUTHORIZED
 	singleDoc := filepath.Join(unauthDir, "single.md")
-	recSingle := doReq(http.MethodGet, "/app/fnos-md-editor/api/file?path="+url.QueryEscape(singleDoc)+"&entry=1", nil, userHeaders)
+	recSingle := doReq(http.MethodGet, "/app/marklane-md/api/file?path="+url.QueryEscape(singleDoc)+"&entry=1", nil, userHeaders)
 	if recSingle.Code != http.StatusOK {
 		t.Fatalf("expected 200 for single-file entry, got %d", recSingle.Code)
 	}
-	recImgDeny := doReq(http.MethodGet, "/app/fnos-md-editor/api/image?docPath="+url.QueryEscape(singleDoc)+"&src=./pic.png", nil, userHeaders)
+	recImgDeny := doReq(http.MethodGet, "/app/marklane-md/api/image?docPath="+url.QueryEscape(singleDoc)+"&src=./pic.png", nil, userHeaders)
 	if recImgDeny.Code != http.StatusForbidden || !strings.Contains(recImgDeny.Body.String(), "IMAGE_DIR_NOT_AUTHORIZED") {
 		t.Fatalf("expected 403 IMAGE_DIR_NOT_AUTHORIZED, got %d: %s", recImgDeny.Code, recImgDeny.Body.String())
 	}
 
 	// 8. C-1: single-file entry MUST NOT grant directory access (/api/tree, /api/file/create, /api/file DELETE)
-	if recDirEntry := doReq(http.MethodGet, "/app/fnos-md-editor/api/file?path="+url.QueryEscape(unauthDir)+"&entry=1", nil, userHeaders); recDirEntry.Code != http.StatusForbidden {
+	if recDirEntry := doReq(http.MethodGet, "/app/marklane-md/api/file?path="+url.QueryEscape(unauthDir)+"&entry=1", nil, userHeaders); recDirEntry.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for directory entry=1, got %d", recDirEntry.Code)
 	}
-	if recTreeUnauth := doReq(http.MethodGet, "/app/fnos-md-editor/api/tree?dir="+url.QueryEscape(unauthDir), nil, userHeaders); recTreeUnauth.Code != http.StatusForbidden {
+	if recTreeUnauth := doReq(http.MethodGet, "/app/marklane-md/api/tree?dir="+url.QueryEscape(unauthDir), nil, userHeaders); recTreeUnauth.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for /api/tree on unauthDir, got %d", recTreeUnauth.Code)
 	}
-	if recDelSingle := doReq(http.MethodDelete, "/app/fnos-md-editor/api/file", map[string]any{"path": singleDoc}, userHeaders); recDelSingle.Code != http.StatusForbidden {
+	if recDelSingle := doReq(http.MethodDelete, "/app/marklane-md/api/file", map[string]any{"path": singleDoc}, userHeaders); recDelSingle.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 deleting single-file-only doc, got %d", recDelSingle.Code)
 	}
 
 	// 9. H-7: cross-port simple text/plain CSRF POST must be rejected with 415
-	csrfReq := httptest.NewRequest(http.MethodPost, "/app/fnos-md-editor/api/file/create", strings.NewReader(`{"parentDir":"`+userNotesDir+`","name":"csrf.md"}`))
+	csrfReq := httptest.NewRequest(http.MethodPost, "/app/marklane-md/api/file/create", strings.NewReader(`{"parentDir":"`+userNotesDir+`","name":"csrf.md"}`))
 	csrfReq.Header.Set("Content-Type", "text/plain")
 	for k, v := range userHeaders {
 		csrfReq.Header.Set(k, v)
@@ -249,12 +249,12 @@ func TestServerAndUnixSocketTrimAPIIntegration(t *testing.T) {
 
 	// 9b. fnOS Nginx Unix Socket strips :5666 from Host ($host) or rewrites Host under fnConnect:
 	// same-origin JSON + X-Requested-With must succeed, while Sec-Fetch-Site: cross-site/same-site must be rejected.
-	fnosProxyReq := httptest.NewRequest(http.MethodPost, "/app/fnos-md-editor/api/file/create", strings.NewReader(`{"parentDir":"`+userNotesDir+`","name":"proxy-ok.md"}`))
+	fnosProxyReq := httptest.NewRequest(http.MethodPost, "/app/marklane-md/api/file/create", strings.NewReader(`{"parentDir":"`+userNotesDir+`","name":"proxy-ok.md"}`))
 	fnosProxyReq.Host = "192.168.1.10" // Nginx $host without :5666
 	fnosProxyReq.Header.Set("Content-Type", "application/json")
 	fnosProxyReq.Header.Set("Origin", "http://192.168.1.10:5666")
 	fnosProxyReq.Header.Set("Sec-Fetch-Site", "same-origin")
-	fnosProxyReq.Header.Set("X-Requested-With", "fnos-md-editor")
+	fnosProxyReq.Header.Set("X-Requested-With", "marklane-md")
 	for k, v := range userHeaders {
 		fnosProxyReq.Header.Set(k, v)
 	}
@@ -264,11 +264,11 @@ func TestServerAndUnixSocketTrimAPIIntegration(t *testing.T) {
 		t.Fatalf("expected 201 for fnOS Nginx stripped-port Host request, got %d: %s", fnosProxyRec.Code, fnosProxyRec.Body.String())
 	}
 
-	crossSiteReq := httptest.NewRequest(http.MethodPost, "/app/fnos-md-editor/api/file/create", strings.NewReader(`{"parentDir":"`+userNotesDir+`","name":"evil.md"}`))
+	crossSiteReq := httptest.NewRequest(http.MethodPost, "/app/marklane-md/api/file/create", strings.NewReader(`{"parentDir":"`+userNotesDir+`","name":"evil.md"}`))
 	crossSiteReq.Header.Set("Content-Type", "application/json")
 	crossSiteReq.Header.Set("Origin", "http://evil.example")
 	crossSiteReq.Header.Set("Sec-Fetch-Site", "cross-site")
-	crossSiteReq.Header.Set("X-Requested-With", "fnos-md-editor")
+	crossSiteReq.Header.Set("X-Requested-With", "marklane-md")
 	for k, v := range userHeaders {
 		crossSiteReq.Header.Set(k, v)
 	}
@@ -281,7 +281,7 @@ func TestServerAndUnixSocketTrimAPIIntegration(t *testing.T) {
 	// 10. H-1: Deleting authorized root folder itself must be rejected with 403 ROOT_PROTECTED
 	emptyRoot := filepath.Join(tmpRoot, "empty-root")
 	_ = os.MkdirAll(emptyRoot, 0o755)
-	if recDelRoot := doReq(http.MethodDelete, "/app/fnos-md-editor/api/file", map[string]any{"path": userNotesDir}, userHeaders); recDelRoot.Code != http.StatusForbidden {
+	if recDelRoot := doReq(http.MethodDelete, "/app/marklane-md/api/file", map[string]any{"path": userNotesDir}, userHeaders); recDelRoot.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 deleting authorized root folder, got %d", recDelRoot.Code)
 	}
 
@@ -290,7 +290,7 @@ func TestServerAndUnixSocketTrimAPIIntegration(t *testing.T) {
 	_ = os.WriteFile(csharpDoc, []byte("# C#\n"), 0o644)
 	// Minimal valid 1x1 PNG
 	pngB64 := "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-	recUp := doReq(http.MethodPost, "/app/fnos-md-editor/api/image/upload", map[string]any{
+	recUp := doReq(http.MethodPost, "/app/marklane-md/api/image/upload", map[string]any{
 		"docPath":    csharpDoc,
 		"mimeType":   "image/png",
 		"base64Data": pngB64,
@@ -301,13 +301,13 @@ func TestServerAndUnixSocketTrimAPIIntegration(t *testing.T) {
 	var upResp map[string]any
 	_ = json.Unmarshal(recUp.Body.Bytes(), &upResp)
 	relImg := upResp["relativeMarkdownPath"].(string)
-	recImgGet := doReq(http.MethodGet, "/app/fnos-md-editor/api/image?docPath="+url.QueryEscape(csharpDoc)+"&src="+url.QueryEscape(relImg), nil, userHeaders)
+	recImgGet := doReq(http.MethodGet, "/app/marklane-md/api/image?docPath="+url.QueryEscape(csharpDoc)+"&src="+url.QueryEscape(relImg), nil, userHeaders)
 	if recImgGet.Code != http.StatusOK {
 		t.Fatalf("expected 200 loading uploaded C#笔记 image (%s), got %d: %s", relImg, recImgGet.Code, recImgGet.Body.String())
 	}
 
 	// 12. M-4: creating "2026.12.22" auto-appends .md so it remains visible in file tree
-	recCreateDot := doReq(http.MethodPost, "/app/fnos-md-editor/api/file/create", map[string]any{
+	recCreateDot := doReq(http.MethodPost, "/app/marklane-md/api/file/create", map[string]any{
 		"parentDir": userNotesDir,
 		"name":      "2026.12.22",
 		"kind":      "file",
@@ -320,7 +320,7 @@ func TestServerAndUnixSocketTrimAPIIntegration(t *testing.T) {
 	// 13. H-4: GBK document must be searchable via /api/search
 	gbkBytes, _ := encodeDocumentContent("# 飞牛中文编码搜索测试\n", "gbk", "LF")
 	_ = os.WriteFile(filepath.Join(userNotesDir, "gbk-doc.md"), gbkBytes, 0o644)
-	recGbkSearch := doReq(http.MethodGet, "/app/fnos-md-editor/api/search?root="+url.QueryEscape(userNotesDir)+"&q="+url.QueryEscape("中文编码搜索"), nil, userHeaders)
+	recGbkSearch := doReq(http.MethodGet, "/app/marklane-md/api/search?root="+url.QueryEscape(userNotesDir)+"&q="+url.QueryEscape("中文编码搜索"), nil, userHeaders)
 	if recGbkSearch.Code != http.StatusOK || !strings.Contains(recGbkSearch.Body.String(), "gbk-doc.md") {
 		t.Fatalf("expected GBK search hit, got %d: %s", recGbkSearch.Code, recGbkSearch.Body.String())
 	}

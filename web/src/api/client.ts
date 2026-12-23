@@ -149,7 +149,7 @@ async function requestJson<T>(
 
   const headers: Record<string, string> = {
     'X-Fnos-Language': lang,
-    'X-Requested-With': 'fnos-md-editor',
+    'X-Requested-With': 'marklane-md',
     ...(init?.headers as Record<string, string> | undefined),
   };
   if (init?.body !== undefined && !('Content-Type' in headers)) {

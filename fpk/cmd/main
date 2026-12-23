@@ -1,13 +1,13 @@
 #!/bin/bash
-# Native Unified Gateway lifecycle script for fnos-md-editor (zero-dependency Go static binary)
+# Native Unified Gateway lifecycle script for marklane-md (zero-dependency Go static binary)
 set -u
 
-APP_BIN="${TRIM_APPDEST}/server/fnos-md-editor"
-PID_FILE="${TRIM_PKGVAR}/fnos-md-editor.pid"
-LOG_FILE="${TRIM_PKGVAR}/fnos-md-editor.log"
-LOCK_FILE="${TRIM_PKGVAR}/fnos-md-editor.lock"
+APP_BIN="${TRIM_APPDEST}/server/marklane-md"
+PID_FILE="${TRIM_PKGVAR}/marklane-md.pid"
+LOG_FILE="${TRIM_PKGVAR}/marklane-md.log"
+LOCK_FILE="${TRIM_PKGVAR}/marklane-md.lock"
 SOCKET_FILE="${TRIM_APPDEST}/app.sock"
-HEALTH_PATH="/app/fnos-md-editor/health"
+HEALTH_PATH="/app/marklane-md/health"
 
 fail() {
   if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
@@ -24,7 +24,7 @@ is_running() {
   [[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != 1 ]] || return 1
   kill -0 "$pid" 2>/dev/null || return 1
   if [ -r "/proc/${pid}/cmdline" ]; then
-    tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null | grep -q "fnos-md-editor" || return 1
+    tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null | grep -q "marklane-md" || return 1
   fi
   return 0
 }

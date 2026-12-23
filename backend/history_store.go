@@ -146,13 +146,13 @@ func (h *HistoryStore) gcOrphanObjectsLocked(uid int64) {
 		raw, rerr := os.ReadFile(filepath.Join(h.indexDir(uid), d.Name()))
 		if rerr != nil {
 			// Abort sweep on any unreadable index so valid blobs are never mistakenly deleted
-			log.Printf("[fnos-md-editor] abort history GC: unreadable index %s: %v", d.Name(), rerr)
+			log.Printf("[marklane-md] abort history GC: unreadable index %s: %v", d.Name(), rerr)
 			return
 		}
 		var parsed docHistoryIndex
 		if json.Unmarshal(raw, &parsed) != nil {
 			// Abort sweep on any corrupt index so valid blobs are never mistakenly deleted
-			log.Printf("[fnos-md-editor] abort history GC: corrupt index %s", d.Name())
+			log.Printf("[marklane-md] abort history GC: corrupt index %s", d.Name())
 			return
 		}
 		for _, e := range parsed.Entries {

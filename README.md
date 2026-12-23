@@ -3,8 +3,8 @@
 面向 **飞牛 fnOS** 打造的**零运行时依赖**所见即所得（WYSIWYG）Markdown 编辑器应用。后端采用 **Go 静态单二进制（`CGO_ENABLED=0`）**，无需用户安装 Node.js 或 Docker，安装即用、常驻内存低、冷启动毫秒级。
 
 - **零依赖双架构运行**：
-  - 统一网关 `/app/fnos-md-editor` + Unix Socket（`app.sock`），不依赖 `nodejs_v22` 等第三方运行时；
-  - 分别提供 `platform=x86`（`fnos-md-editor-x86.fpk`，约 6.0 MB）与 `platform=arm`（`fnos-md-editor-arm.fpk`，约 5.7 MB）两个安装包；
+  - 统一网关 `/app/marklane-md` + Unix Socket（`app.sock`），不依赖 `nodejs_v22` 等第三方运行时；
+  - 分别提供 `platform=x86`（`marklane-md-x86.fpk`，约 6.0 MB）与 `platform=arm`（`marklane-md-arm.fpk`，约 5.7 MB）两个安装包；
   - `config/privilege` 严格遵循 `run-as=package` 最小权限，声明最小 `api-scope`（`trim.file.userAccess` / `trim.file.sharedAccess` / `trim.file.userAcl` / `trim.file.path` / `trim.system.getPlatformConfig`）。
 - **MarkText 同款双引擎编辑体验**：
   - 日常所见即所得直接采用 **MarkText 官方内核 `@muyajs/core`**：光标移入公式（`$x$` / `$$...$$`）、标题（`#`）、加粗（`**...**`）、链接、表格、YAML Front Matter 或 Mermaid/Vega/PlantUML 图表时自动展开原始 Markdown 标记直接编辑，光标移出即刻实时渲染，支持 `/` 快捷插入菜单、选中文字浮动格式栏与表格行列拖拽工具条；
@@ -24,7 +24,7 @@
 ## 目录结构
 
 ```text
-fnos-md-editor/
+marklane-md/
 ├── backend/                # 零依赖 Go 静态单二进制后端源码与全量测试
 │   ├── main.go             # CLI 入口（--socket / --port / --dev）、TRIM_* 环境变量与优雅停机
 │   ├── server.go           # 统一网关路由、静态前端托管、REST API 与错误处理
@@ -92,18 +92,18 @@ chmod 600 developer.key
 ~/.local/bin/fnpack cert import -key ~/.fnos-signing/developer.key -crt ~/.fnos-signing/developer.crt
 ~/.local/bin/fnpack cert status
 
-# 4. 回到项目目录一键打出正式签名的 fnos-md-editor-x86.fpk 与 fnos-md-editor-arm.fpk
+# 4. 回到项目目录一键打出正式签名的 marklane-md-x86.fpk 与 marklane-md-arm.fpk
 npm run build:fpk
 ```
 
 ### 在 fnOS 测试设备安装与启停
 
 ```bash
-# x86 设备安装 fnos-md-editor-x86.fpk；ARM 设备安装 fnos-md-editor-arm.fpk
-appcenter-cli install-fpk fnos-md-editor-x86.fpk
+# x86 设备安装 marklane-md-x86.fpk；ARM 设备安装 marklane-md-arm.fpk
+appcenter-cli install-fpk marklane-md-x86.fpk
 appcenter-cli list
-appcenter-cli start fnos-md-editor
-appcenter-cli stop fnos-md-editor
+appcenter-cli start marklane-md
+appcenter-cli stop marklane-md
 ```
 
 ## License

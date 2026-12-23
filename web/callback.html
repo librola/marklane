@@ -37,7 +37,7 @@
     <script>
       window.addEventListener('message', function (event) {
         if (event.origin !== window.location.origin) return;
-        if (event.data && event.data.type === 'fnos-md-editor:auth-ack') {
+        if (event.data && event.data.type === 'marklane-md:auth-ack') {
           window.close();
         }
       });

@@ -575,7 +575,7 @@ export const App: React.FC = () => {
       const data = event.data as Record<string, unknown> | null;
       if (!data || typeof data !== 'object') return;
       // Ignore our own auth callback message (handled separately with state validation)
-      if (typeof data.type === 'string' && data.type.startsWith('fnos-md-editor:')) return;
+      if (typeof data.type === 'string' && data.type.startsWith('marklane-md:')) return;
       const candidate =
         typeof data.path === 'string'
           ? data.path

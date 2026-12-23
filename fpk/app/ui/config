@@ -1,13 +1,13 @@
 {
   ".url": {
-    "fnos-md-editor.main": {
+    "marklane-md.main": {
       "title": "MarkLane - Markdown 编辑器",
       "icon": "images/icon_{0}.png",
       "type": "iframe",
       "protocol": "",
-      "gatewayPrefix": "/app/fnos-md-editor",
+      "gatewayPrefix": "/app/marklane-md",
       "gatewaySocket": "app.sock",
-      "url": "/app/fnos-md-editor",
+      "url": "/app/marklane-md",
       "allUsers": true,
       "feature": {
         "app": {
@@ -22,14 +22,14 @@
         }
       }
     },
-    "fnos-md-editor.open": {
+    "marklane-md.open": {
       "title": "MarkLane - Markdown 编辑器",
       "icon": "images/icon_{0}.png",
       "type": "iframe",
       "protocol": "",
-      "gatewayPrefix": "/app/fnos-md-editor/open",
+      "gatewayPrefix": "/app/marklane-md/open",
       "gatewaySocket": "app.sock",
-      "url": "/app/fnos-md-editor/open",
+      "url": "/app/marklane-md/open",
       "allUsers": true,
       "noDisplay": true,
       "fileTypes": [

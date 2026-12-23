@@ -1847,6 +1847,22 @@ body,
   border-radius: 6px;
 }
 
+/* Reset Muya's `.mu-container p { padding: .5em 0 }` so Mermaid <foreignObject> labels never clip vertically */
+.fnos-muya-host .mu-container .mu-diagram-preview p,
+.fnos-muya-host .mu-container .mu-diagram-preview div,
+.fnos-muya-host .mu-container .mu-diagram-preview span {
+  margin: 0 !important;
+  padding: 0 !important;
+  line-height: 1.4 !important;
+}
+.fnos-muya-host .mu-container .mu-diagram-preview foreignObject {
+  overflow: visible !important;
+}
+.fnos-muya-host .mu-container .mu-diagram-preview svg {
+  max-width: 100%;
+  height: auto;
+}
+
 /* Theme-aware links inside Muya */
 .fnos-muya-host a.mu-inline-rule,
 .fnos-muya-host span.mu-inline-rule.mu-link {

@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const gatewayPrefix = "/app/fnos-md-editor"
+const gatewayPrefix = "/app/marklane-md"
 
 func seedDevWorkspace(storageRoot string) error {
 	notesDir := filepath.Join(storageRoot, "notes")
@@ -54,7 +54,7 @@ $$
 
 ` + "```mermaid" + `
 flowchart LR
-  A["飞牛文件管理器双击 .md"] --> B["统一网关 /app/fnos-md-editor"]
+  A["飞牛文件管理器双击 .md"] --> B["统一网关 /app/marklane-md"]
   B --> C{"ACL 权限校验"}
   C -->|读写| D["MarkText 内核所见即所得"]
   C -->|只读| E["沉浸阅读模式"]
@@ -121,7 +121,7 @@ func main() {
 
 	appName := os.Getenv("TRIM_APPNAME")
 	if appName == "" {
-		appName = "fnos-md-editor"
+		appName = "marklane-md"
 	}
 
 	cwd, _ := os.Getwd()
@@ -144,7 +144,7 @@ func main() {
 
 	for _, dir := range []string{dataDir, etcDir, tmpDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			log.Fatalf("[fnos-md-editor] failed to create dir %s: %v", dir, err)
+			log.Fatalf("[marklane-md] failed to create dir %s: %v", dir, err)
 		}
 	}
 
@@ -153,7 +153,7 @@ func main() {
 	if *devFlag {
 		devStorageRoot = filepath.Join(cwd, ".local-dev-data", "vol1")
 		if err := seedDevWorkspace(devStorageRoot); err != nil {
-			log.Fatalf("[fnos-md-editor] failed seeding dev workspace: %v", err)
+			log.Fatalf("[marklane-md] failed seeding dev workspace: %v", err)
 		}
 		if realDev, err := filepath.EvalSymlinks(devStorageRoot); err == nil {
 			devStorageRoot = realDev
@@ -194,12 +194,12 @@ func main() {
 		_ = os.Remove(socketPath)
 		ln, err = net.Listen("unix", socketPath)
 		if err != nil {
-			log.Fatalf("[fnos-md-editor] failed listening on unix socket %s: %v", socketPath, err)
+			log.Fatalf("[marklane-md] failed listening on unix socket %s: %v", socketPath, err)
 		}
 		if cerr := os.Chmod(socketPath, 0o666); cerr != nil {
-			log.Printf("[fnos-md-editor] warning: chmod 0666 %s failed: %v", socketPath, cerr)
+			log.Printf("[marklane-md] warning: chmod 0666 %s failed: %v", socketPath, cerr)
 		}
-		log.Printf("[fnos-md-editor] listening on unix socket %s", socketPath)
+		log.Printf("[marklane-md] listening on unix socket %s", socketPath)
 	} else {
 		port := *portFlag
 		if port == 0 {
@@ -208,9 +208,9 @@ func main() {
 		addr := fmt.Sprintf("%s:%d", *hostFlag, port)
 		ln, err = net.Listen("tcp", addr)
 		if err != nil {
-			log.Fatalf("[fnos-md-editor] failed listening on %s: %v", addr, err)
+			log.Fatalf("[marklane-md] failed listening on %s: %v", addr, err)
 		}
-		log.Printf("[fnos-md-editor] listening on http://%s%s/ (dev=%v)", addr, gatewayPrefix, *devFlag)
+		log.Printf("[marklane-md] listening on http://%s%s/ (dev=%v)", addr, gatewayPrefix, *devFlag)
 	}
 
 	stopCh := make(chan os.Signal, 1)
@@ -220,7 +220,7 @@ func main() {
 	go func() {
 		defer close(shutdownDone)
 		sig := <-stopCh
-		log.Printf("[fnos-md-editor] received %v, shutting down...", sig)
+		log.Printf("[marklane-md] received %v, shutting down...", sig)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = httpServer.Shutdown(ctx)
@@ -230,7 +230,7 @@ func main() {
 	}()
 
 	if err := httpServer.Serve(ln); err != nil && err != http.ErrServerClosed {
-		log.Fatalf("[fnos-md-editor] server error: %v", err)
+		log.Fatalf("[marklane-md] server error: %v", err)
 	}
 	<-shutdownDone
 }

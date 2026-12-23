@@ -1,7 +1,7 @@
 import { TrimApp, type AppAuthResult, type PlatformConfig } from '@trimjs/web-app';
 
-export const APP_NAME = 'fnos-md-editor';
-export const GATEWAY_PREFIX = '/app/fnos-md-editor';
+export const APP_NAME = 'marklane-md';
+export const GATEWAY_PREFIX = '/app/marklane-md';
 const CALLBACK_PATH = `${GATEWAY_PREFIX}/callback.html`;
 const STATE_STORAGE_KEY = `${APP_NAME}:auth-state-v2`;
 const STATE_PREFIX = `${APP_NAME}:auth-state-v3:`;
@@ -378,7 +378,7 @@ export async function authorizeSpecificUserFolder(
 }
 
 /**
- * Same-origin callback handler executed on /app/fnos-md-editor/callback.html.
+ * Same-origin callback handler executed on /app/marklane-md/callback.html.
  * Delivers result to opener (which strictly validates & consumes state and replies auth-ack).
  */
 export function handleAuthCallback(): { ok: boolean; message: string } {

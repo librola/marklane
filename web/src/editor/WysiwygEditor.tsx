@@ -87,7 +87,7 @@ function resolveLocalImageProxyUrl(rawSrc: string, currentDocPath: string | null
   if (stripped.startsWith('<') && stripped.endsWith('>') && stripped.length > 2) {
     stripped = stripped.slice(1, -1).trim();
   }
-  if (!stripped || /^(?:https?:|data:|blob:|\/app\/fnos-md-editor\/api\/image)/i.test(stripped)) {
+  if (!stripped || /^(?:https?:|data:|blob:|\/app\/marklane-md\/api\/image)/i.test(stripped)) {
     return null;
   }
   return api.buildImageProxyUrl(currentDocPath, stripped);

@@ -45,9 +45,9 @@ function fixMuyaBundlePlugin(): Plugin {
 
 export default defineConfig(({ command }) => ({
   root: path.resolve(__dirname, 'web'),
-  // Critical for fnOS Unified Gateway: ui/config url is "/app/fnos-md-editor" (no trailing slash)
-  // and file-manager launches "/app/fnos-md-editor/open?path=...".
-  base: command === 'build' ? '/app/fnos-md-editor/' : '/',
+  // Critical for fnOS Unified Gateway: ui/config url is "/app/marklane-md" (no trailing slash)
+  // and file-manager launches "/app/marklane-md/open?path=...".
+  base: command === 'build' ? '/app/marklane-md/' : '/',
   plugins: [fixMuyaBundlePlugin(), react()],
   optimizeDeps: {
     exclude: ['@muyajs/core'],
@@ -56,12 +56,12 @@ export default defineConfig(({ command }) => ({
     host: '127.0.0.1',
     port: 5173,
     proxy: {
-      '/app/fnos-md-editor/api': {
+      '/app/marklane-md/api': {
         target: 'http://127.0.0.1:5178',
         // Keep browser Host (127.0.0.1:5173) intact so backend CSRF Origin === Host verification passes in dev
         changeOrigin: false,
       },
-      '/app/fnos-md-editor/health': {
+      '/app/marklane-md/health': {
         target: 'http://127.0.0.1:5178',
         changeOrigin: false,
       },
