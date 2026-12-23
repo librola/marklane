@@ -110,6 +110,20 @@ const PATCHES = [
     from: 'updateRefLinkAndImage(e) {\n\t\tlet t = RegExp(`\\\\[${e}\\\\](?!:)`);',
     to: 'updateRefLinkAndImage(e) {\n\t\tlet __esc = String(e).replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&"), t = RegExp(`\\\\[${__esc}\\\\](?!:)`);',
   },
+  {
+    name: 'mermaid-v13-render-svg',
+    from:
+      'e === "mermaid" && (a.initialize({\n\t\tstartOnLoad: !1,\n\t\tsecurityLevel: "strict",\n\t\ttheme: i\n\t}), await a.parse(t), n.innerHTML = Zi(t, $e, !0), n.removeAttribute("data-processed"), await a.run({ nodes: [n] }));',
+    to:
+      'e === "mermaid" && await (async () => { a.initialize({ startOnLoad: !1, securityLevel: "strict", theme: i }); await a.parse(t); let __id = "mu-mmd-" + Math.random().toString(36).slice(2, 10), __res = await a.render(__id, t); n.innerHTML = __res && __res.svg ? __res.svg : ""; if (__res && typeof __res.bindFunctions === "function") __res.bindFunctions(n); })();',
+  },
+  {
+    name: 'mermaid-v13-export-render-svg',
+    from:
+      'async renderMermaid() {\n\t\tlet e = this._exportContainer.querySelectorAll("code.language-mermaid");\n\t\tfor (let t of e) {\n\t\t\tlet e = t.parentNode, n = document.createElement("div");\n\t\t\tn.innerHTML = Zi(Yi(t.innerHTML), et, !0), n.classList.add("mermaid"), e.replaceWith(n);\n\t\t}\n\t\tlet t = await Cl("mermaid");\n\t\tt.initialize({\n\t\t\tstartOnLoad: !1,\n\t\t\tsecurityLevel: "strict",\n\t\t\ttheme: "default"\n\t\t}), await t.run({ nodes: [...this._exportContainer.querySelectorAll("div.mermaid")] }), this.muya && t.initialize({\n\t\t\tsecurityLevel: "strict",\n\t\t\ttheme: this.muya.options.mermaidTheme\n\t\t});\n\t}',
+    to:
+      'async renderMermaid() {\n\t\tlet e = [...this._exportContainer.querySelectorAll("code.language-mermaid")];\n\t\tif (e.length === 0) return;\n\t\tlet t = await Cl("mermaid");\n\t\tt.initialize({ startOnLoad: !1, securityLevel: "strict", theme: "default" });\n\t\tfor (let __code of e) {\n\t\t\tlet __pre = __code.parentNode, __raw = Yi(__code.textContent || ""), __div = document.createElement("div");\n\t\t\t__div.classList.add("mermaid");\n\t\t\ttry {\n\t\t\t\tlet __id = "mu-exp-mmd-" + Math.random().toString(36).slice(2, 10), __r = await t.render(__id, __raw);\n\t\t\t\t__div.innerHTML = __r && __r.svg ? __r.svg : "";\n\t\t\t} catch {\n\t\t\t\t__div.textContent = __raw;\n\t\t\t}\n\t\t\t__pre.replaceWith(__div);\n\t\t}\n\t\tthis.muya && t.initialize({ securityLevel: "strict", theme: this.muya.options.mermaidTheme });\n\t}',
+  },
 ];
 
 export function patchMuyaIndexSource(code) {

@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { patchMuyaIndexSource } from '../scripts/patchMuyaSource.mjs';
 
 describe('patchMuyaIndexSource', () => {
-  it('applies all 14 verified upstream bugfixes cleanly to installed @muyajs/core', () => {
+  it('applies all 15 verified upstream bugfixes cleanly to installed @muyajs/core', () => {
     const muyaPath = path.resolve(
       process.cwd(),
       'node_modules/@muyajs/core/lib/es/index.js',
@@ -19,5 +19,6 @@ describe('patchMuyaIndexSource', () => {
     expect(patched).toContain('meta: { checked: !1 }');
     expect(patched).toContain('__runs = r.match(/`+/g)');
     expect(patched).toContain('let __esc = String(e).replace(');
+    expect(patched).toContain('await a.render(__id, t)');
   });
 });
