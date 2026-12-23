@@ -1,5 +1,5 @@
 appname=marklane-md
-version=1.0.0
+version=1.1.0
 display_name=MarkLane - Markdown 编辑器
 desc=零依赖极速 Markdown 与纯文本编辑器（Go 静态单二进制后端 + MarkText @muyajs/core 与 CodeMirror 6 双引擎），支持实时公式与标记展开编辑、真·纯文本 .txt 无损编辑、多编码读写、原子保存防冲突与本地时光机。
 source=thirdparty
@@ -12,4 +12,4 @@ desktop_applaunchname=marklane-md.main
 ctl_stop=true
 checkport=false
 micro_app=true
-changelog=v1.0.0：MarkLane 飞牛应用商店首发版：Go 零依赖静态单二进制后端 + MarkText 与 CodeMirror 6 双引擎；支持所见即所得与左右分屏同步滚动、KaTeX 数学公式与 Mermaid 原生矢量流程图渲染、真·纯文本 .txt 无损编辑、全套跨平台编辑快捷键（含 Cmd/Ctrl+Z 精准光标撤销重做）、多编码无损读写、原子保存防并发冲突、按用户隔离的本地时光机快照、PDF/HTML/Word 导出，以及统一网关与文件管理器联动授权。
+changelog=v1.1.0：全面对标 Typora / MarkText 专业写作体验：新增 Typora 风格多级嵌套列表符号（• / ◦ / ▪ 循环层级与对齐缩进）；新增完整 4 分类偏好设置中心（通用与外观、编辑器行为、Markdown 语法与缩进实时预览、图片粘贴/拖拽 4 种保存策略与路径偏好）；新增文档内查找与替换悬浮栏（支持大小写/全词/正则与双视图联动）及命令面板复制为 Markdown/HTML；深度修复 26 项 @muyajs/core 上游稳定性、正则查找、列表缩进与 Front Matter 缺陷。

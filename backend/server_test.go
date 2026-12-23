@@ -306,6 +306,102 @@ func TestServerAndUnixSocketTrimAPIIntegration(t *testing.T) {
 		t.Fatalf("expected 200 loading uploaded C#笔记 image (%s), got %d: %s", relImg, recImgGet.Code, recImgGet.Body.String())
 	}
 
+	// 11b. Typora-style multi-mode image upload: same-folder, assets-folder, custom-folder (${filename}), and reject .. traversal
+	useDotFalse := false
+	recSame := doReq(http.MethodPost, "/app/marklane-md/api/image/upload", map[string]any{
+		"docPath":           helloDoc,
+		"mimeType":          "image/png",
+		"base64Data":        pngB64,
+		"mode":              "same-folder",
+		"useDotSlashPrefix": useDotFalse,
+	}, userHeaders)
+	if recSame.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for same-folder image upload, got %d: %s", recSame.Code, recSame.Body.String())
+	}
+	var samePayload map[string]any
+	_ = json.Unmarshal(recSame.Body.Bytes(), &samePayload)
+	sameRel, _ := samePayload["relativeMarkdownPath"].(string)
+	if strings.HasPrefix(sameRel, "./") || strings.Contains(sameRel, "/") {
+		t.Fatalf("expected bare filename for same-folder without ./ prefix, got %q", sameRel)
+	}
+	if recGet := doReq(http.MethodGet, "/app/marklane-md/api/image?docPath="+url.QueryEscape(helloDoc)+"&src="+url.QueryEscape(sameRel), nil, userHeaders); recGet.Code != http.StatusOK {
+		t.Fatalf("expected 200 GET for same-folder image (%s), got %d: %s", sameRel, recGet.Code, recGet.Body.String())
+	}
+
+	recAssets := doReq(http.MethodPost, "/app/marklane-md/api/image/upload", map[string]any{
+		"docPath":    helloDoc,
+		"mimeType":   "image/png",
+		"base64Data": pngB64,
+		"mode":       "assets-folder",
+	}, userHeaders)
+	if recAssets.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for assets-folder image upload, got %d: %s", recAssets.Code, recAssets.Body.String())
+	}
+	var assetsPayload map[string]any
+	_ = json.Unmarshal(recAssets.Body.Bytes(), &assetsPayload)
+	assetsRel, _ := assetsPayload["relativeMarkdownPath"].(string)
+	if !strings.HasPrefix(assetsRel, "./assets/") {
+		t.Fatalf("expected ./assets/ prefix, got %q", assetsRel)
+	}
+	if recGet := doReq(http.MethodGet, "/app/marklane-md/api/image?docPath="+url.QueryEscape(helloDoc)+"&src="+url.QueryEscape(assetsRel), nil, userHeaders); recGet.Code != http.StatusOK {
+		t.Fatalf("expected 200 GET for assets-folder image (%s), got %d: %s", assetsRel, recGet.Code, recGet.Body.String())
+	}
+
+	recCustom := doReq(http.MethodPost, "/app/marklane-md/api/image/upload", map[string]any{
+		"docPath":      helloDoc,
+		"mimeType":     "image/png",
+		"base64Data":   pngB64,
+		"mode":         "custom-folder",
+		"customFolder": "./img/${filename}",
+	}, userHeaders)
+	if recCustom.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for custom-folder image upload, got %d: %s", recCustom.Code, recCustom.Body.String())
+	}
+	var customPayload map[string]any
+	_ = json.Unmarshal(recCustom.Body.Bytes(), &customPayload)
+	customRel, _ := customPayload["relativeMarkdownPath"].(string)
+	if !strings.HasPrefix(customRel, "./img/hello/") {
+		t.Fatalf("expected ./img/hello/ prefix, got %q", customRel)
+	}
+	if recGet := doReq(http.MethodGet, "/app/marklane-md/api/image?docPath="+url.QueryEscape(helloDoc)+"&src="+url.QueryEscape(customRel), nil, userHeaders); recGet.Code != http.StatusOK {
+		t.Fatalf("expected 200 GET for custom-folder image (%s), got %d: %s", customRel, recGet.Code, recGet.Body.String())
+	}
+
+	// Absolute path + escapeUrl:false must still encode #, ?, spaces so Markdown & /api/image round-trip cleanly
+	preferRelFalse := false
+	escapeFalse := false
+	recAbsSpecial := doReq(http.MethodPost, "/app/marklane-md/api/image/upload", map[string]any{
+		"docPath":            csharpDoc,
+		"mimeType":           "image/png",
+		"base64Data":         pngB64,
+		"mode":               "doc-assets",
+		"preferRelativePath": preferRelFalse,
+		"escapeUrl":          escapeFalse,
+	}, userHeaders)
+	if recAbsSpecial.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for absolute C# image upload, got %d: %s", recAbsSpecial.Code, recAbsSpecial.Body.String())
+	}
+	var absPayload map[string]any
+	_ = json.Unmarshal(recAbsSpecial.Body.Bytes(), &absPayload)
+	absRel, _ := absPayload["relativeMarkdownPath"].(string)
+	if !strings.HasPrefix(absRel, "/") || strings.Contains(absRel, "#") {
+		t.Fatalf("expected encoded absolute path without raw #, got %q", absRel)
+	}
+	if recGet := doReq(http.MethodGet, "/app/marklane-md/api/image?docPath="+url.QueryEscape(csharpDoc)+"&src="+url.QueryEscape(absRel), nil, userHeaders); recGet.Code != http.StatusOK {
+		t.Fatalf("expected 200 GET for absolute C# image (%s), got %d: %s", absRel, recGet.Code, recGet.Body.String())
+	}
+
+	recTraversal := doReq(http.MethodPost, "/app/marklane-md/api/image/upload", map[string]any{
+		"docPath":      helloDoc,
+		"mimeType":     "image/png",
+		"base64Data":   pngB64,
+		"mode":         "custom-folder",
+		"customFolder": "../escape",
+	}, userHeaders)
+	if recTraversal.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rejecting .. in customFolder, got %d: %s", recTraversal.Code, recTraversal.Body.String())
+	}
+
 	// 12. M-4: creating "2026.12.22" auto-appends .md so it remains visible in file tree
 	recCreateDot := doReq(http.MethodPost, "/app/marklane-md/api/file/create", map[string]any{
 		"parentDir": userNotesDir,

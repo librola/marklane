@@ -182,11 +182,15 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 }
 
 type ImageUploadRequest struct {
-	DocPath      string `json:"docPath"`
-	MimeType     string `json:"mimeType"`
-	Base64Data   string `json:"base64Data"`
-	OriginalName string `json:"originalName"`
-	Mode         string `json:"mode"`
+	DocPath            string `json:"docPath"`
+	MimeType           string `json:"mimeType"`
+	Base64Data         string `json:"base64Data"`
+	OriginalName       string `json:"originalName"`
+	Mode               string `json:"mode"`
+	CustomFolder       string `json:"customFolder"`
+	PreferRelativePath *bool  `json:"preferRelativePath"`
+	UseDotSlashPrefix  *bool  `json:"useDotSlashPrefix"`
+	EscapeUrl          *bool  `json:"escapeUrl"`
 }
 
 type ImageUploadResult struct {
@@ -240,22 +244,94 @@ func saveUploadedImage(guard *PathAccessGuard, uid int64, req ImageUploadRequest
 	}
 	docStem = truncateUTF8Bytes(docStem, 200)
 
-	folderName := docStem + ".assets"
-	if req.Mode == "shared-assets" {
-		folderName = "assets"
-	} else {
-		folderName, err = validateSafeEntryName(folderName)
-		if err != nil {
-			folderName = "assets"
+	// Resolve target directory according to Typora/MarkText image insert mode:
+	// - "same-folder": save directly next to the markdown file (./)
+	// - "assets-folder" / "shared-assets": save into ./assets
+	// - "doc-assets" (default): save into ./${filename}.assets
+	// - "custom-folder": save into a custom relative folder (supports ${filename}) inside authorized root
+	var targetDir string
+	var relFolderSegments []string
+
+	switch req.Mode {
+	case "same-folder":
+		targetDir = parentDir
+	case "assets-folder", "shared-assets":
+		_, assetsDir, aerr := guard.AuthorizeNewChildPath(uid, parentDir, "assets")
+		if aerr != nil {
+			return ImageUploadResult{}, aerr
 		}
+		targetDir = assetsDir
+		relFolderSegments = []string{"assets"}
+	case "custom-folder":
+		rawCustom := strings.TrimSpace(req.CustomFolder)
+		rawCustom = strings.ReplaceAll(rawCustom, "${filename}", docStem)
+		rawCustom = strings.ReplaceAll(rawCustom, "\\", "/")
+		if rawCustom == "" || rawCustom == "." || rawCustom == "./" {
+			targetDir = parentDir
+		} else if filepath.IsAbs(rawCustom) {
+			cleanAbs := filepath.Clean(rawCustom)
+			absRes, aerr := guard.AuthorizePathWithOptions(uid, cleanAbs, AuthorizeOptions{
+				RequiredOp:               "write",
+				AllowSingleFileEntry:     false,
+				AllowExistingSingleGrant: false,
+			})
+			if aerr != nil {
+				return ImageUploadResult{}, newAppError(http.StatusForbidden, "CUSTOM_IMAGE_DIR_FORBIDDEN", "自定义绝对图片目录不在已授权可写目录范围内", nil)
+			}
+			if st, serr := os.Stat(absRes.RealPath); serr != nil || !st.IsDir() {
+				return ImageUploadResult{}, newAppError(http.StatusBadRequest, "INVALID_CUSTOM_FOLDER", "自定义绝对图片目录不存在或不是文件夹", nil)
+			}
+			targetDir = absRes.RealPath
+		} else {
+			trimmedRel := strings.TrimPrefix(rawCustom, "./")
+			trimmedRel = strings.Trim(trimmedRel, "/")
+			if trimmedRel == "" {
+				targetDir = parentDir
+			} else {
+				parts := strings.Split(trimmedRel, "/")
+				if len(parts) > 8 {
+					return ImageUploadResult{}, newAppError(http.StatusBadRequest, "INVALID_CUSTOM_FOLDER", "自定义图片目录层级过深（最多 8 层）", nil)
+				}
+				curDir := parentDir
+				for _, seg := range parts {
+					if seg == "" || seg == "." || seg == ".." {
+						return ImageUploadResult{}, newAppError(http.StatusBadRequest, "INVALID_CUSTOM_FOLDER", "自定义图片目录不能包含 .. 或空路径段", nil)
+					}
+					safeSeg, serr := validateSafeEntryName(seg)
+					if serr != nil {
+						return ImageUploadResult{}, newAppError(http.StatusBadRequest, "INVALID_CUSTOM_FOLDER", "自定义图片目录名称包含非法字符", nil)
+					}
+					_, nextDir, aerr := guard.AuthorizeNewChildPath(uid, curDir, safeSeg)
+					if aerr != nil {
+						return ImageUploadResult{}, aerr
+					}
+					if err := os.MkdirAll(nextDir, 0o755); err != nil {
+						return ImageUploadResult{}, newAppError(http.StatusInternalServerError, "WRITE_FAILED", "创建自定义图片目录失败", nil)
+					}
+					curDir = nextDir
+					relFolderSegments = append(relFolderSegments, safeSeg)
+				}
+				targetDir = curDir
+			}
+		}
+	default: // "doc-assets"
+		folderName := docStem + ".assets"
+		safeFolder, serr := validateSafeEntryName(folderName)
+		if serr != nil {
+			safeFolder = "assets"
+		}
+		_, assetsDir, aerr := guard.AuthorizeNewChildPath(uid, parentDir, safeFolder)
+		if aerr != nil {
+			return ImageUploadResult{}, aerr
+		}
+		targetDir = assetsDir
+		relFolderSegments = []string{safeFolder}
 	}
 
-	_, assetsDir, err := guard.AuthorizeNewChildPath(uid, parentDir, folderName)
-	if err != nil {
-		return ImageUploadResult{}, err
-	}
-	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
-		return ImageUploadResult{}, newAppError(http.StatusInternalServerError, "WRITE_FAILED", "创建图片目录失败", nil)
+	if targetDir != parentDir {
+		if err := os.MkdirAll(targetDir, 0o755); err != nil {
+			return ImageUploadResult{}, newAppError(http.StatusInternalServerError, "WRITE_FAILED", "创建图片目录失败", nil)
+		}
 	}
 
 	stem := "image"
@@ -279,7 +355,7 @@ func saveUploadedImage(guard *PathAccessGuard, uid int64, req ImageUploadRequest
 		return ImageUploadResult{}, err
 	}
 
-	_, targetFile, err := guard.AuthorizeNewChildPath(uid, assetsDir, fileName)
+	_, targetFile, err := guard.AuthorizeNewChildPath(uid, targetDir, fileName)
 	if err != nil {
 		return ImageUploadResult{}, err
 	}
@@ -298,9 +374,74 @@ func saveUploadedImage(guard *PathAccessGuard, uid int64, req ImageUploadRequest
 		return ImageUploadResult{}, newAppError(http.StatusInternalServerError, "WRITE_FAILED", "保存图片落盘失败", nil)
 	}
 
-	relPath := "./" + url.PathEscape(folderName) + "/" + url.PathEscape(fileName)
+	preferRelative := true
+	if req.PreferRelativePath != nil {
+		preferRelative = *req.PreferRelativePath
+	}
+	useDotSlash := true
+	if req.UseDotSlashPrefix != nil {
+		useDotSlash = *req.UseDotSlashPrefix
+	}
+	escapeURL := false
+	if req.EscapeUrl != nil {
+		escapeURL = *req.EscapeUrl
+	}
+
+	encodeSeg := func(seg string) string {
+		if escapeURL {
+			return url.PathEscape(seg)
+		}
+		if strings.ContainsAny(seg, " \t\n\r()#?%<>") {
+			return url.PathEscape(seg)
+		}
+		return seg
+	}
+
+	var mdPath string
+	if !preferRelative {
+		absParts := strings.Split(filepath.ToSlash(targetFile), "/")
+		for i, p := range absParts {
+			if p != "" {
+				absParts[i] = encodeSeg(p)
+			}
+		}
+		mdPath = strings.Join(absParts, "/")
+	} else if rel, rerr := filepath.Rel(parentDir, targetFile); rerr == nil && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != ".." {
+		parts := strings.Split(filepath.ToSlash(rel), "/")
+		for i, p := range parts {
+			parts[i] = encodeSeg(p)
+		}
+		joined := strings.Join(parts, "/")
+		if useDotSlash {
+			mdPath = "./" + joined
+		} else {
+			mdPath = joined
+		}
+	} else if len(relFolderSegments) > 0 {
+		encoded := make([]string, 0, len(relFolderSegments)+1)
+		for _, s := range relFolderSegments {
+			encoded = append(encoded, encodeSeg(s))
+		}
+		encoded = append(encoded, encodeSeg(fileName))
+		if useDotSlash {
+			mdPath = "./" + strings.Join(encoded, "/")
+		} else {
+			mdPath = strings.Join(encoded, "/")
+		}
+	} else if rel, rerr2 := filepath.Rel(parentDir, targetFile); rerr2 == nil {
+		parts := strings.Split(filepath.ToSlash(rel), "/")
+		for i, p := range parts {
+			if p != ".." && p != "." {
+				parts[i] = encodeSeg(p)
+			}
+		}
+		mdPath = strings.Join(parts, "/")
+	} else {
+		mdPath = filepath.ToSlash(targetFile)
+	}
+
 	return ImageUploadResult{
-		RelativeMarkdownPath: relPath,
+		RelativeMarkdownPath: mdPath,
 		AbsolutePath:         targetFile,
 		ByteLength:           len(data),
 	}, nil

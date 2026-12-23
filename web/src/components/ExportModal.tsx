@@ -4,6 +4,7 @@ import {
   exportMarkdownFile,
   exportStandaloneHtml,
   exportWordDocx,
+  type ExportSyntaxOptions,
   type HtmlExportTheme,
 } from '../editor/exportDocument';
 
@@ -14,6 +15,7 @@ export interface ExportModalProps {
   docPath?: string | null;
   currentTheme: HtmlExportTheme;
   isPlainText?: boolean;
+  syntaxOpts?: ExportSyntaxOptions;
   onClose: () => void;
   onToast: (msg: string) => void;
 }
@@ -29,6 +31,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   docPath,
   currentTheme,
   isPlainText = false,
+  syntaxOpts,
   onClose,
   onToast,
 }) => {
@@ -113,6 +116,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                         docTitle,
                         htmlTheme === 'follow' ? currentTheme : 'light',
                         docPath,
+                        syntaxOpts,
                       ),
                     '已导出独立 HTML 文件',
                   )

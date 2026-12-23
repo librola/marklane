@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import {
   CodeBlockLanguageSelector,
   EmojiSelector,
@@ -23,6 +23,29 @@ import '@muyajs/core/lib/core.css';
 import { api } from '../api/client';
 import { openSafeExternalUrl } from '../fnos/trimBridge';
 import { resolveWysiwygShortcut } from './editorShortcuts';
+import { DEFAULT_PREFERENCES, type EditorPreferences } from './preferences';
+
+export interface WysiwygSearchOptions {
+  isCaseSensitive?: boolean;
+  isWholeWord?: boolean;
+  isRegexp?: boolean;
+  highlightIndex?: number;
+}
+
+export interface WysiwygSearchResult {
+  count: number;
+  index: number;
+}
+
+export interface WysiwygEditorHandle {
+  search: (query: string, opts?: WysiwygSearchOptions) => WysiwygSearchResult;
+  find: (action: 'next' | 'prev') => WysiwygSearchResult;
+  replace: (replacement: string, opts: WysiwygSearchOptions & { isSingle: boolean }) => WysiwygSearchResult;
+  clearSearch: () => void;
+  insertBlock: (label: string) => void;
+  copyAsMarkdown: () => void;
+  copyAsHtml: () => void;
+}
 
 export interface WysiwygEditorProps {
   markdown: string;
@@ -32,12 +55,15 @@ export interface WysiwygEditorProps {
   isDark: boolean;
   focusMode: boolean;
   typewriterMode: boolean;
+  preferences?: EditorPreferences;
   onChangeMarkdown: (nextMarkdown: string) => void;
   onScrollRatio?: (ratio: number) => void;
   externalScrollRatio?: number | null;
   headingJump?: { index: number; seq: number } | null;
   onUploadImage?: (file: File) => Promise<string | null>;
   onRequestAuthorizeParentDir: (parentDir: string, semanticParentDir?: string) => void;
+  onSearchContentChanged?: () => void;
+  onFocusPane?: () => void;
 }
 
 const COMPLETE_ZH_LOCALE = {
@@ -164,11 +190,15 @@ function cleanupMuyaUiPlugins(muya: Muya): void {
   }
 }
 
-function syncReadOnlyDom(root: HTMLElement, editable: boolean): void {
+function syncReadOnlyDom(root: HTMLElement, editable: boolean, hideQuickInsertHint = false): void {
   root.setAttribute('contenteditable', editable ? 'true' : 'false');
   if (editable) {
     root.classList.remove('mu-readonly');
-    root.classList.add('mu-show-quick-insert-hint');
+    if (hideQuickInsertHint) {
+      root.classList.remove('mu-show-quick-insert-hint');
+    } else {
+      root.classList.add('mu-show-quick-insert-hint');
+    }
   } else {
     root.classList.add('mu-readonly');
     root.classList.remove('mu-show-quick-insert-hint');
@@ -210,21 +240,28 @@ interface ImageAuthBanner {
  * HTML/relative NAS image proxying without per-keystroke GET storms, link navigation,
  * drag-and-drop image upload, and theme updates without wiping undo history.
  */
-export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
-  markdown,
-  docKey,
-  docPath,
-  editable,
-  isDark,
-  focusMode,
-  typewriterMode,
-  onChangeMarkdown,
-  onScrollRatio,
-  externalScrollRatio,
-  headingJump,
-  onUploadImage,
-  onRequestAuthorizeParentDir,
-}) => {
+export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>(
+  (
+    {
+      markdown,
+      docKey,
+      docPath,
+      editable,
+      isDark,
+      focusMode,
+      typewriterMode,
+      preferences = DEFAULT_PREFERENCES,
+      onChangeMarkdown,
+      onScrollRatio,
+      externalScrollRatio,
+      headingJump,
+      onUploadImage,
+      onRequestAuthorizeParentDir,
+      onSearchContentChanged,
+      onFocusPane,
+    },
+    ref,
+  ) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const muyaRef = useRef<Muya | null>(null);
@@ -235,18 +272,191 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
   const docPathRef = useRef<string | null>(docPath);
   const onChangeRef = useRef(onChangeMarkdown);
   const onUploadRef = useRef(onUploadImage);
+  const onSearchContentChangedRef = useRef(onSearchContentChanged);
+  const onFocusPaneRef = useRef(onFocusPane);
   const typewriterRef = useRef(typewriterMode);
   const editableRef = useRef(editable);
   const isDarkRef = useRef(isDark);
+  const prefsRef = useRef<EditorPreferences>(preferences);
 
   docPathRef.current = docPath;
   onChangeRef.current = onChangeMarkdown;
   onUploadRef.current = onUploadImage;
+  onSearchContentChangedRef.current = onSearchContentChanged;
+  onFocusPaneRef.current = onFocusPane;
   typewriterRef.current = typewriterMode;
   editableRef.current = editable;
   isDarkRef.current = isDark;
+  prefsRef.current = preferences;
 
   const [imageAuthBanner, setImageAuthBanner] = useState<ImageAuthBanner | null>(null);
+
+  // Compute structural Muya options key: changes to parser/renderer-level options remount cleanly
+  const structuralPrefsKey = [
+    preferences.codeBlockLineNumbers ? '1' : '0',
+    preferences.math ? '1' : '0',
+    preferences.superSubScript ? '1' : '0',
+    preferences.footnote ? '1' : '0',
+    preferences.disableHtml ? '1' : '0',
+  ].join(':');
+
+  useImperativeHandle(
+    ref,
+    () => {
+      const scrollActiveHighlightIntoView = () => {
+        const root = hostRef.current;
+        if (!root) return;
+        requestAnimationFrame(() => {
+          const activeEl = root.querySelector<HTMLElement>('.mu-highlight');
+          activeEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        });
+      };
+
+      type SearchMatchInternal = {
+        block?: { text?: string; domNode?: HTMLElement | null };
+        start: number;
+        end: number;
+        match: string;
+      };
+
+      type SearchModuleInternal = {
+        value?: string;
+        matches?: SearchMatchInternal[];
+        index?: number;
+        search?: (value: string, opt?: Record<string, unknown>) => SearchModuleInternal;
+        find?: (action: 'next' | 'prev') => SearchModuleInternal;
+        replace?: (value: string, opt?: Record<string, unknown>) => SearchModuleInternal;
+      };
+
+      const getSearchMod = (): SearchModuleInternal | null =>
+        (muyaRef.current?.editor as unknown as { searchModule?: SearchModuleInternal })?.searchModule ??
+        null;
+
+      const hasValidMatches = (mod: SearchModuleInternal): boolean => {
+        const matches = mod.matches;
+        if (!Array.isArray(matches) || matches.length === 0) return false;
+        const idx = typeof mod.index === 'number' && mod.index >= 0 && mod.index < matches.length ? mod.index : 0;
+        const target = matches[idx];
+        if (!target?.block?.domNode?.isConnected || typeof target.block.text !== 'string') return false;
+        return target.block.text.slice(target.start, target.end) === target.match;
+      };
+
+      return {
+        search(query, opts) {
+          const mod = getSearchMod();
+          if (!mod?.search) return { count: 0, index: -1 };
+          try {
+            const res = mod.search(query, {
+              isCaseSensitive: Boolean(opts?.isCaseSensitive),
+              isWholeWord: Boolean(opts?.isWholeWord),
+              isRegexp: Boolean(opts?.isRegexp),
+              highlightIndex:
+                typeof opts?.highlightIndex === 'number' ? opts.highlightIndex : -1,
+            });
+            const count = res?.matches?.length ?? 0;
+            const index = res?.index ?? -1;
+            if (count > 0 && opts?.highlightIndex === undefined) scrollActiveHighlightIntoView();
+            return { count, index };
+          } catch {
+            // Invalid regex typed by user
+            mod.search('');
+            return { count: 0, index: -1 };
+          }
+        },
+        find(action) {
+          const mod = getSearchMod();
+          if (!mod?.find) return { count: 0, index: -1 };
+          const res = mod.find(action);
+          const count = res?.matches?.length ?? 0;
+          const index = res?.index ?? -1;
+          if (count > 0) scrollActiveHighlightIntoView();
+          return { count, index };
+        },
+        replace(replacement, opts) {
+          const muya = muyaRef.current;
+          const mod = getSearchMod();
+          if (!muya || !editableRef.current || !mod?.replace) {
+            return { count: 0, index: -1 };
+          }
+          try {
+            // Re-validate cached matches against live DOM/text before mutating so edits never cause off-by-N corruption
+            if (!hasValidMatches(mod) && mod.value && mod.search) {
+              mod.search(mod.value, {
+                isCaseSensitive: Boolean(opts.isCaseSensitive),
+                isWholeWord: Boolean(opts.isWholeWord),
+                isRegexp: Boolean(opts.isRegexp),
+              });
+            }
+            if (!mod.matches?.length) {
+              return { count: 0, index: -1 };
+            }
+            const history = (muya.editor as unknown as { history?: { cutoff?: () => void } })?.history;
+            history?.cutoff?.();
+            const res = mod.replace(replacement, {
+              isSingle: opts.isSingle,
+              isCaseSensitive: Boolean(opts.isCaseSensitive),
+              isWholeWord: Boolean(opts.isWholeWord),
+              isRegexp: Boolean(opts.isRegexp),
+            });
+            // Commit happens via Muya's rAF json-change; schedule a history cutoff after commit so replace is its own undo step
+            requestAnimationFrame(() => {
+              requestAnimationFrame(() => {
+                history?.cutoff?.();
+              });
+            });
+            const count = res?.matches?.length ?? 0;
+            const index = res?.index ?? -1;
+            if (count > 0) scrollActiveHighlightIntoView();
+            return { count, index };
+          } catch {
+            return { count: mod.matches?.length ?? 0, index: mod.index ?? -1 };
+          }
+        },
+        clearSearch() {
+          const mod = getSearchMod();
+          try {
+            mod?.search?.('');
+          } catch {
+            // ignore
+          }
+        },
+        insertBlock(label) {
+          const muya = muyaRef.current;
+          if (!muya || !editableRef.current) return;
+          const active = (muya.editor as unknown as {
+            activeContentBlock?: { parent?: { blockName?: string } };
+          })?.activeContentBlock;
+          const plugins = (muya as unknown as {
+            _uiPlugins?: Record<
+              string,
+              {
+                _block?: unknown;
+                selectItem?: (e: Event, item: { label: string }) => void;
+              }
+            >;
+          })._uiPlugins;
+          const frontMenu = plugins?.frontMenu ?? plugins?.['mu-front-menu'];
+          if (frontMenu?.selectItem && active?.parent) {
+            frontMenu._block = active.parent;
+            frontMenu.selectItem(new Event('click'), { label });
+          }
+        },
+        copyAsMarkdown() {
+          const clip = (muyaRef.current?.editor as unknown as {
+            clipboard?: { copyAsMarkdown?: () => void };
+          })?.clipboard;
+          clip?.copyAsMarkdown?.();
+        },
+        copyAsHtml() {
+          const clip = (muyaRef.current?.editor as unknown as {
+            clipboard?: { copyAsHtml?: () => void };
+          })?.clipboard;
+          clip?.copyAsHtml?.();
+        },
+      };
+    },
+    [],
+  );
 
   // Mount / remount Muya ONLY when document identity/reloadRev changes (never on save or theme toggle)
   useEffect(() => {
@@ -261,24 +471,36 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
     container.replaceChildren(mountDiv);
 
     const normalizedInitial = markdown.replace(/\r\n/g, '\n');
+    const p = prefsRef.current;
 
     const muya = new Muya(mountDiv, {
       markdown: normalizedInitial,
-      math: true,
-      footnote: true,
-      superSubScript: true,
+      fontSize: p.fontSize,
+      lineHeight: p.lineHeight,
+      math: p.math,
+      footnote: p.footnote,
+      superSubScript: p.superSubScript,
       frontMatter: true,
-      codeBlockLineNumbers: true,
-      autoPairBracket: true,
-      autoPairMarkdownSyntax: true,
-      autoPairQuote: true,
+      frontmatterType: p.frontmatterType,
+      codeBlockLineNumbers: p.codeBlockLineNumbers,
+      tabSize: p.tabSize,
+      listIndentation: p.indentWidth,
+      bulletListMarker: p.bulletListMarker,
+      orderListDelimiter: p.orderListDelimiter,
+      preferLooseListItem: p.preferLooseListItem,
+      autoPairBracket: p.autoPairBracket,
+      autoPairMarkdownSyntax: p.autoPairMarkdownSyntax,
+      autoPairQuote: p.autoPairQuote,
+      autoMoveCheckedToEnd: p.autoMoveCheckedToEnd,
+      trimUnnecessaryCodeBlockEmptyLines: p.trimUnnecessaryCodeBlockEmptyLines,
       focusMode,
       mermaidTheme: isDarkRef.current ? 'dark' : 'default',
       vegaTheme: isDarkRef.current ? 'dark' : 'latimes',
-      spellcheckEnabled: false,
-      hideQuickInsertHint: !editableRef.current,
-      disableHtml: false,
+      spellcheckEnabled: p.spellcheckEnabled,
+      hideQuickInsertHint: !editableRef.current || p.hideQuickInsertHint,
+      disableHtml: p.disableHtml,
     });
+    (muya.options as unknown as Record<string, unknown>).alignListIndentation = p.alignListIndentation;
 
     // Register zh AFTER constructor so `muya.i18n.resources.en` stays populated as safe fallback
     muya.locale(COMPLETE_ZH_LOCALE);
@@ -346,6 +568,11 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
           probeImageAuthOnce(proxySrc, rawSrc.replace(/^file:\/\//i, ''), currentDocPath);
           return origLoad({ src: proxySrc, isUnknownType: false }, attrs, className, imageClass);
         }
+        // Trusted local API proxy URLs (including .avif / .bmp / .ico mapped in renderer.image) must not be rejected as unknown type
+        const localProxyPrefix = `${window.location.origin}/app/marklane-md/api/image`;
+        if (rawSrc.startsWith(localProxyPrefix) || rawSrc.startsWith('/app/marklane-md/api/image')) {
+          return origLoad({ ...imageInfo, isUnknownType: false }, attrs, className, imageClass);
+        }
         return origLoad(imageInfo, attrs, className, imageClass);
       };
 
@@ -397,8 +624,9 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
     muyaRef.current = muya;
     lastSyncedMdRef.current = normalizedInitial;
 
-    syncReadOnlyDom(muya.domNode, editableRef.current);
+    syncReadOnlyDom(muya.domNode, editableRef.current, p.hideQuickInsertHint);
     rewriteHtmlPreviewImages(muya.domNode, docPathRef.current);
+    onSearchContentChangedRef.current?.();
 
     // Keep inner .mu-content nodes strictly read-only & proxy HTML-block <img> tags on DOM mutations
     const domObserver = new MutationObserver(() => {
@@ -418,6 +646,7 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
         lastSyncedMdRef.current = nextMd;
         onChangeRef.current(nextMd);
       }
+      onSearchContentChangedRef.current?.();
     };
 
     // Upstream @muyajs/core History only updates _selectionStack inside _record() (after edit),
@@ -543,25 +772,49 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
       }
     };
 
-    const uploadAndInsertImage = (file: File) => {
-      if (!editableRef.current || !onUploadRef.current) return;
+    const uploadAndInsertImages = (files: File[]) => {
+      if (!editableRef.current || !onUploadRef.current || files.length === 0) return;
       const uploadDocPath = docPathRef.current;
-      void onUploadRef.current(file).then((relPath) => {
-        if (disposed || !relPath || muyaRef.current !== muya || docPathRef.current !== uploadDocPath) {
+      // Snapshot anchor block & cursor at gesture time so multi-file uploads insert in order at the original point
+      const capturedBlock = muya.editor?.activeContentBlock as unknown as {
+        blockName?: string;
+        text?: string;
+        domNode?: HTMLElement | null;
+        getCursor?: () => { start: { offset: number }; end: { offset: number } } | null;
+        setCursor?: (start: number, end: number, needUpdate?: boolean) => void;
+      } | null;
+      const capturedCursor = capturedBlock?.getCursor?.();
+
+      void (async () => {
+        const uploaded: Array<{ alt: string; relPath: string }> = [];
+        for (const file of files) {
+          if (disposed || !editableRef.current || muyaRef.current !== muya || docPathRef.current !== uploadDocPath) {
+            return;
+          }
+          const relPath = await onUploadRef.current?.(file);
+          if (relPath) {
+            const safeAlt =
+              (file.name?.replace(/\.[^.]+$/, '') || 'image')
+                .replace(/[\[\]\r\n]/g, '')
+                .trim() || 'image';
+            uploaded.push({ alt: safeAlt, relPath });
+          }
+        }
+        if (
+          disposed ||
+          !editableRef.current ||
+          muyaRef.current !== muya ||
+          docPathRef.current !== uploadDocPath ||
+          uploaded.length === 0
+        ) {
           return;
         }
-        const safeAlt = (file.name?.replace(/\.[^.]+$/, '') || 'image')
-          .replace(/[\[\]\r\n]/g, '')
-          .trim() || 'image';
-        const imgMd = `![${safeAlt}](${relPath})`;
+        const imgMd = uploaded.map((u) => `![${u.alt}](${u.relPath})`).join('\n');
 
-        const activeBlock = muya.editor?.activeContentBlock as unknown as {
-          blockName?: string;
-          text?: string;
-          domNode?: HTMLElement | null;
-          getCursor?: () => { start: { offset: number }; end: { offset: number } } | null;
-          setCursor?: (start: number, end: number, needUpdate?: boolean) => void;
-        } | null;
+        const activeBlock =
+          capturedBlock?.domNode?.isConnected
+            ? capturedBlock
+            : (muya.editor?.activeContentBlock as typeof capturedBlock);
 
         const isProseBlock =
           activeBlock &&
@@ -572,9 +825,10 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
           activeBlock.blockName !== 'language-input';
 
         if (isProseBlock) {
-          const cursor = activeBlock.getCursor?.();
-          let startOff = cursor?.start?.offset ?? activeBlock.text!.length;
-          let endOff = cursor?.end?.offset ?? startOff;
+          const liveCursor = activeBlock === capturedBlock ? capturedCursor : activeBlock.getCursor?.();
+          const maxLen = activeBlock.text!.length;
+          let startOff = Math.min(maxLen, liveCursor?.start?.offset ?? maxLen);
+          let endOff = Math.min(maxLen, liveCursor?.end?.offset ?? startOff);
           // Protect ATX heading prefix ("# ", "## ", ...) so image is never inserted before "#"
           if (activeBlock.blockName === 'atxheading.content') {
             const m = activeBlock.text!.match(/^#{1,6}\s+/);
@@ -597,7 +851,7 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
         lastSyncedMdRef.current = next;
         muya.setContent(next, true);
         onChangeRef.current(next);
-      });
+      })();
     };
 
     const handlePaste = (event: ClipboardEvent) => {
@@ -610,16 +864,28 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
       if (!onUploadRef.current) return;
       const items = event.clipboardData?.items;
       if (!items) return;
+      const imageFiles: File[] = [];
       for (const item of Array.from(items)) {
         if (item.type.startsWith('image/')) {
           const file = item.getAsFile();
-          if (!file) continue;
-          event.preventDefault();
-          event.stopPropagation();
-          uploadAndInsertImage(file);
-          return;
+          if (file) imageFiles.push(file);
         }
       }
+      if (imageFiles.length === 0) return;
+      if (!prefsRef.current.imageApplyToPasted) {
+        // When image paste rule is disabled: suppress binary-only image paste so selection is NOT deleted
+        const hasTextFallback =
+          Boolean(event.clipboardData?.getData('text/plain')) ||
+          Boolean(event.clipboardData?.getData('text/html'));
+        if (!hasTextFallback) {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      uploadAndInsertImages(imageFiles);
     };
 
     const handleCut = (event: ClipboardEvent) => {
@@ -866,10 +1132,10 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
       event.preventDefault();
       event.stopPropagation();
       if (!editableRef.current || !onUploadRef.current) return;
-      for (const file of Array.from(files)) {
-        if (file.type.startsWith('image/')) {
-          uploadAndInsertImage(file);
-        }
+      if (!prefsRef.current.imageApplyToDropped) return;
+      const imageFiles = Array.from(files).filter((f) => f.type.startsWith('image/'));
+      if (imageFiles.length > 0) {
+        uploadAndInsertImages(imageFiles);
       }
     };
 
@@ -903,6 +1169,10 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
       }
     };
 
+    const handleFocusIn = () => {
+      onFocusPaneRef.current?.();
+    };
+
     muya.on('json-change', handleJsonChange);
     muya.on('selection-change', handleSelectionChange);
     muya.domNode.addEventListener('paste', handlePaste, true);
@@ -916,6 +1186,7 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
     muya.domNode.addEventListener('dragover', handleDragOver, true);
     muya.domNode.addEventListener('drop', handleDrop, true);
     muya.domNode.addEventListener('click', handleClickCapture, true);
+    muya.domNode.addEventListener('focusin', handleFocusIn, true);
 
     return () => {
       disposed = true;
@@ -933,12 +1204,57 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
       muya.domNode.removeEventListener('dragover', handleDragOver, true);
       muya.domNode.removeEventListener('drop', handleDrop, true);
       muya.domNode.removeEventListener('click', handleClickCapture, true);
+      muya.domNode.removeEventListener('focusin', handleFocusIn, true);
       cleanupMuyaUiPlugins(muya);
       muya.destroy();
       muyaRef.current = null;
       container.replaceChildren();
     };
-  }, [docKey]);
+  }, [docKey, structuralPrefsKey]);
+
+  // Live-update non-structural MarkText/Typora options in-place (preserves undo stack & cursor)
+  useEffect(() => {
+    const muya = muyaRef.current;
+    if (!muya) return;
+    const opts = muya.options as unknown as Record<string, unknown>;
+    opts.fontSize = preferences.fontSize;
+    opts.lineHeight = preferences.lineHeight;
+    opts.tabSize = preferences.tabSize;
+    opts.listIndentation = preferences.indentWidth;
+    opts.alignListIndentation = preferences.alignListIndentation;
+    opts.bulletListMarker = preferences.bulletListMarker;
+    opts.orderListDelimiter = preferences.orderListDelimiter;
+    opts.preferLooseListItem = preferences.preferLooseListItem;
+    opts.frontmatterType = preferences.frontmatterType;
+    opts.autoPairBracket = preferences.autoPairBracket;
+    opts.autoPairMarkdownSyntax = preferences.autoPairMarkdownSyntax;
+    opts.autoPairQuote = preferences.autoPairQuote;
+    opts.autoMoveCheckedToEnd = preferences.autoMoveCheckedToEnd;
+    opts.trimUnnecessaryCodeBlockEmptyLines = preferences.trimUnnecessaryCodeBlockEmptyLines;
+    opts.hideQuickInsertHint = !editable || preferences.hideQuickInsertHint;
+    opts.spellcheckEnabled = preferences.spellcheckEnabled;
+
+    muya.domNode.setAttribute('spellcheck', preferences.spellcheckEnabled ? 'true' : 'false');
+    syncReadOnlyDom(muya.domNode, editable, preferences.hideQuickInsertHint);
+  }, [
+    editable,
+    preferences.fontSize,
+    preferences.lineHeight,
+    preferences.tabSize,
+    preferences.indentWidth,
+    preferences.alignListIndentation,
+    preferences.bulletListMarker,
+    preferences.orderListDelimiter,
+    preferences.preferLooseListItem,
+    preferences.frontmatterType,
+    preferences.autoPairBracket,
+    preferences.autoPairMarkdownSyntax,
+    preferences.autoPairQuote,
+    preferences.autoMoveCheckedToEnd,
+    preferences.trimUnnecessaryCodeBlockEmptyLines,
+    preferences.hideQuickInsertHint,
+    preferences.spellcheckEnabled,
+  ]);
 
   // Update diagram themes in-place on dark/light switch (preserves undo history, cursor & scroll)
   useEffect(() => {
@@ -958,7 +1274,7 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
     document.body.dataset.editorReadonly = editable ? 'false' : 'true';
     const muya = muyaRef.current;
     if (!muya) return;
-    syncReadOnlyDom(muya.domNode, editable);
+    syncReadOnlyDom(muya.domNode, editable, prefsRef.current.hideQuickInsertHint);
     if (!editable) {
       muya.ui?.hideAllFloatTools();
     }
@@ -982,6 +1298,7 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
         syncReadOnlyDom(muya.domNode, false);
       }
       rewriteHtmlPreviewImages(muya.domNode, docPathRef.current);
+      onSearchContentChangedRef.current?.();
     }, 150);
     return () => window.clearTimeout(timer);
   }, [markdown]);
@@ -1054,4 +1371,6 @@ export const WysiwygEditor: React.FC<WysiwygEditorProps> = ({
       </div>
     </div>
   );
-};
+});
+
+WysiwygEditor.displayName = 'WysiwygEditor';

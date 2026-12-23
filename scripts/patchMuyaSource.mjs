@@ -124,6 +124,90 @@ const PATCHES = [
     to:
       'async renderMermaid() {\n\t\tlet e = [...this._exportContainer.querySelectorAll("code.language-mermaid")];\n\t\tif (e.length === 0) return;\n\t\tlet t = await Cl("mermaid");\n\t\tt.initialize({ startOnLoad: !1, securityLevel: "strict", theme: "default" });\n\t\tfor (let __code of e) {\n\t\t\tlet __pre = __code.parentNode, __raw = Yi(__code.textContent || ""), __div = document.createElement("div");\n\t\t\t__div.classList.add("mermaid");\n\t\t\ttry {\n\t\t\t\tlet __id = "mu-exp-mmd-" + Math.random().toString(36).slice(2, 10), __r = await t.render(__id, __raw);\n\t\t\t\t__div.innerHTML = __r && __r.svg ? __r.svg : "";\n\t\t\t} catch {\n\t\t\t\t__div.textContent = __raw;\n\t\t\t}\n\t\t\t__pre.replaceWith(__div);\n\t\t}\n\t\tthis.muya && t.initialize({ securityLevel: "strict", theme: this.muya.options.mermaidTheme });\n\t}',
   },
+  {
+    name: 'jsonstate-getmarkdown-respect-indentation',
+    from:
+      'getMarkdown() {\n\t\tlet e = this.getState();\n\t\treturn new Hv().generate(e);\n\t}',
+    to:
+      'getMarkdown() {\n\t\tlet e = this.getState(), __opt = this.muya && this.muya.options ? this.muya.options : {};\n\t\treturn new Hv({ listIndentation: __opt.listIndentation ?? 1, alignListIndentation: !!__opt.alignListIndentation }).generate(e);\n\t}',
+  },
+  {
+    name: 'copy-handler-respect-indentation',
+    from:
+      'return i = new Hv().generate(g), a = cv(i, {',
+    to:
+      'return i = new Hv({ listIndentation: (this.muya && this.muya.options ? this.muya.options.listIndentation : 1) ?? 1, alignListIndentation: !!(this.muya && this.muya.options && this.muya.options.alignListIndentation) }).generate(g), a = cv(i, {',
+  },
+  {
+    name: 'statetomarkdown-constructor-align-indent',
+    from:
+      'constructor({ listIndentation: e } = { listIndentation: 1 }) {\n\t\tt(this, "_listType", void 0), t(this, "_isLooseParentList", void 0), t(this, "_listIndentation", void 0), t(this, "_listIndentationCount", void 0), this._listType = [], this._isLooseParentList = !0, this._listIndentation = "number", e === "dfm" ? (this._listIndentation = "dfm", this._listIndentationCount = 4) : typeof e == "number" ? this._listIndentationCount = Math.min(Math.max(e, 1), 4) : this._listIndentationCount = 1;\n\t}',
+    to:
+      'constructor({ listIndentation: e, alignListIndentation: __align } = { listIndentation: 1, alignListIndentation: !1 }) {\n\t\tt(this, "_listType", void 0), t(this, "_isLooseParentList", void 0), t(this, "_listIndentation", void 0), t(this, "_listIndentationCount", void 0), t(this, "_alignListIndentation", !!__align), this._listType = [], this._isLooseParentList = !0, this._listIndentation = "number", e === "dfm" ? (this._listIndentation = "dfm", this._listIndentationCount = 4) : typeof e == "number" ? this._listIndentationCount = Math.min(Math.max(e, 1), 4) : this._listIndentationCount = 1;\n\t}',
+  },
+  {
+    name: 'statetomarkdown-serialize-listitem-indent',
+    from:
+      'let e = o;\n\t\t\t(this._listIndentation === "dfm" && e > 99 || e > 999999999) && (e = 1), r.start++, u = `${e}${a || "."} `;\n\t\t}\n\t\tlet d = t + " ".repeat(u.length), f = "", { _listIndentation: p } = this;\n\t\treturn p === "dfm" ? f = " ".repeat(4 - u.length) : p === "number" && (f = " ".repeat(this._listIndentationCount - 1)), l === "task-list-item" && (u += e.meta.checked ? "[x] " : "[ ] "), n.push(`${t}${u}`), n.push(this.convertStatesToMarkdown(c, d, f).substring(d.length)), n.join("");',
+    to:
+      'let e = Number.isInteger(o) && o >= 0 ? o : 1;\n\t\t\t(this._listIndentation === "dfm" && e > 99 || e > 999999999) && (e = 1), r.start = e + 1, u = `${e}${a || "."} `;\n\t\t}\n\t\tlet d = t + " ".repeat(u.length), f = "", { _listIndentation: p } = this;\n\t\tf = this._alignListIndentation ? "" : (p === "dfm" ? " ".repeat(Math.max(0, 4 - u.length)) : " ".repeat(Math.max(0, this._listIndentationCount - u.length)));\n\t\treturn l === "task-list-item" && (u += e.meta.checked ? "[x] " : "[ ] "), n.push(`${t}${u}`), n.push(this.convertStatesToMarkdown(c, d, f).substring(d.length)), n.join("");',
+  },
+  {
+    name: 'frontmenu-order-list-init-start',
+    from:
+      '}) : t === "order-list" ? s.meta = {\n\t\t\t\t\tdelimiter: d,\n\t\t\t\t\tloose: e\n\t\t\t\t} : s.meta = {',
+    to:
+      '}) : t === "order-list" ? s.meta = {\n\t\t\t\t\tstart: 1,\n\t\t\t\t\tdelimiter: d,\n\t\t\t\t\tloose: e\n\t\t\t\t} : s.meta = {',
+  },
+  {
+    name: 'frontmenu-frontmatter-lang-map',
+    from:
+      'l = qi(bg.frontmatter), l.meta.style = s, l.meta.lang = /\\+-/.test(s) ? "yaml" : "json", c = R.loadBlock(n).create(t, l);',
+    to:
+      'l = qi(bg.frontmatter), l.meta.style = s, l.meta.lang = tv[s] || "yaml", c = R.loadBlock(n).create(t, l);',
+  },
+  {
+    name: 'search-execall-safe-zero-length',
+    from:
+      'function Yy(e, t) {\n\tlet n, r = [], i = Jy(e, { lastIndex: 0 }), a = i.global;\n\tfor (; (n = i.exec(t)) && (r.push({\n\t\tmatch: n[0],\n\t\tsubMatches: n.slice(1),\n\t\tindex: n.index\n\t}), a););\n\treturn r;\n}',
+    to:
+      'function Yy(e, t) {\n\tlet n, r = [], i = Jy(e, { lastIndex: 0 }), a = i.global, __cap = 2000;\n\tfor (; (n = i.exec(t)) !== null && r.length < __cap;) {\n\t\tif (n[0].length === 0) {\n\t\t\tif (!a) break;\n\t\t\ti.lastIndex = n.index + 1;\n\t\t\tif (i.lastIndex > t.length) break;\n\t\t\tcontinue;\n\t\t}\n\t\tr.push({ match: n[0], subMatches: n.slice(1), index: n.index });\n\t\tif (!a) break;\n\t}\n\treturn r;\n}',
+  },
+  {
+    name: 'search-escape-braces-and-unicode-word',
+    from:
+      'function Xy(e, t, n) {\n\tlet { isCaseSensitive: r, isWholeWord: i, isRegexp: a } = n, o = /[[\\]\\\\^$.|?*+()/]/g, s = null, c = t, l = "g";\n\tr || (l += "i"), a || (c = t.replace(o, (e) => e === "\\\\" ? "\\\\\\\\" : `\\\\${e}`)), i && (c = `\\\\b${c}\\\\b`);\n\ttry {\n\t\treturn s = new RegExp(c, l), Yy(s, e);\n\t} catch {\n\t\treturn [];\n\t}\n}',
+    to:
+      'function Xy(e, t, n) {\n\tlet { isCaseSensitive: r, isWholeWord: i, isRegexp: a } = n, o = /[[\\]\\\\^$.|?*+(){}\\/]/g, s = null, c = t, l = "gu";\n\tr || (l += "i"), a || (c = t.replace(o, (e) => e === "\\\\" ? "\\\\\\\\" : `\\\\${e}`));\n\tif (i) c = `(?<![\\\\p{L}\\\\p{N}_])(?:${c})(?![\\\\p{L}\\\\p{N}_])`;\n\ttry {\n\t\treturn s = new RegExp(c, l), Yy(s, e);\n\t} catch {\n\t\treturn [];\n\t}\n}',
+  },
+  {
+    name: 'search-replace-per-match-and-preview-and-regexp',
+    from:
+      '\t_innerReplace(e, t) {\n\t\tif (!e.length) return;\n\t\tlet n = "", r = e[0].block, i = 0;\n\t\tfor (let a of e) {\n\t\t\tlet { start: e, end: o, block: s } = a;\n\t\t\tr !== s && (r && (r.text = n + r.text.substring(i)), n = "", i = 0, r = s), n += s.text.substring(i, e), n += t, i = o;\n\t\t}\n\t\tr.text = n + r.text.substring(i);\n\t}\n\treplace(e, t = {\n\t\tisSingle: !0,\n\t\tisRegexp: !1\n\t}) {\n\t\tlet { isSingle: n, isRegexp: r, ...i } = t, a = Object.assign({}, N, i), { matches: o, value: s, index: c } = this;\n\t\tif (o.length) {\n\t\t\tr && (e = Zy(o[c], e)), n ? this._innerReplace([o[c]], e) : this._innerReplace(o, e);\n\t\t\tlet t = c < o.length - 1 ? c : c - 1;\n\t\t\tthis.search(s, {\n\t\t\t\t...a,\n\t\t\t\thighlightIndex: n ? t : -1\n\t\t\t});\n\t\t}\n\t\treturn this;\n\t}',
+    to:
+      '\t_innerReplace(e, t, __isRegexp = !1) {\n\t\tif (!e.length) return;\n\t\tlet n = "", r = e[0].block, i = 0;\n\t\tconst __commit = (__blk, __txt) => { if (!__blk) return; __blk.text = __txt; typeof __blk.updatePreviewIfHave == "function" && __blk.updatePreviewIfHave(__txt); };\n\t\tfor (let a of e) {\n\t\t\tlet { start: e, end: o, block: s } = a;\n\t\t\tr !== s && (__commit(r, n + r.text.substring(i)), n = "", i = 0, r = s);\n\t\t\tn += s.text.substring(i, e);\n\t\t\tn += __isRegexp ? Zy(a, t) : t;\n\t\t\ti = o;\n\t\t}\n\t\t__commit(r, n + r.text.substring(i));\n\t}\n\treplace(e, t = {\n\t\tisSingle: !0,\n\t\tisRegexp: !1\n\t}) {\n\t\tlet { isSingle: n, isRegexp: r, ...i } = t, a = Object.assign({}, N, i, { isRegexp: r }), { matches: o, value: s, index: c } = this;\n\t\tif (o.length) {\n\t\t\tlet __safeIdx = c >= 0 && c < o.length ? c : 0;\n\t\t\tn ? this._innerReplace([o[__safeIdx]], e, r) : this._innerReplace(o, e, r);\n\t\t\tlet __nextIdx = __safeIdx < o.length - 1 ? __safeIdx : Math.max(0, __safeIdx - 1);\n\t\t\tthis.search(s, {\n\t\t\t\t...a,\n\t\t\t\thighlightIndex: n ? __nextIdx : -1\n\t\t\t});\n\t\t}\n\t\treturn this;\n\t}',
+  },
+  {
+    name: 'inline-tokenizer-gate-math',
+    from:
+      '\t\tfor (let t of [\n\t\t\t"inline_code",\n\t\t\t"del",\n\t\t\t"emoji",\n\t\t\t"inline_math"\n\t\t]) {\n\t\t\tlet i = n[t].exec(e);',
+    to:
+      '\t\tfor (let t of [\n\t\t\t"inline_code",\n\t\t\t"del",\n\t\t\t"emoji",\n\t\t\t"inline_math"\n\t\t]) {\n\t\t\tif (t === "inline_math" && o && o.math === !1) continue;\n\t\t\tlet i = n[t].exec(e);',
+  },
+  {
+    name: 'inline-tokenizer-gate-disable-html',
+    from:
+      '\t\tlet C = n.html_tag.exec(e), w;',
+    to:
+      '\t\tlet C = o && o.disableHtml ? null : n.html_tag.exec(e), w;',
+  },
+  {
+    name: 'codeblock-insert-tab-ascii-spaces',
+    from:
+      '\tinsertTab() {\n\t\tlet { muya: e, text: t } = this, { tabSize: n } = e.options, r = "\\xA0".repeat(n), { start: i, end: a } = this.getCursor();',
+    to:
+      '\tinsertTab() {\n\t\tlet { muya: e, text: t } = this, { tabSize: n } = e.options, r = (this.blockName === "codeblock.content" ? " " : "\\xA0").repeat(n), { start: i, end: a } = this.getCursor();',
+  },
 ];
 
 export function patchMuyaIndexSource(code) {

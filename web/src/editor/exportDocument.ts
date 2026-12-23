@@ -82,6 +82,12 @@ const EXPORT_PURIFY_CONFIG = {
   ADD_ATTR: ['encoding', 'xmlns', 'mathvariant', 'stretchy', 'accent', 'data-align'],
 };
 
+export interface ExportSyntaxOptions {
+  math?: boolean;
+  footnote?: boolean;
+  superSubScript?: boolean;
+}
+
 /**
  * Render Markdown to clean, sanitized HTML fragment.
  * Strips YAML front matter, enables footnotes & KaTeX math, and preserves MathML <semantics>/<annotation>.
@@ -89,15 +95,16 @@ const EXPORT_PURIFY_CONFIG = {
 export async function renderMarkdownToCleanHtml(
   markdown: string,
   docPath?: string | null,
+  syntaxOpts?: ExportSyntaxOptions,
 ): Promise<string> {
   const { body } = splitFrontMatter(markdown);
   let html = '';
   try {
     const { renderToStaticHTML } = await import('@muyajs/core');
     const rendered = await renderToStaticHTML(body, {
-      footnote: true,
-      math: true,
-      superSubScript: true,
+      footnote: syntaxOpts?.footnote ?? true,
+      math: syntaxOpts?.math ?? true,
+      superSubScript: syntaxOpts?.superSubScript ?? true,
       frontMatter: false,
     });
     if (rendered && rendered.trim()) {
@@ -125,9 +132,10 @@ export async function exportStandaloneHtml(
   title: string,
   theme: HtmlExportTheme = 'light',
   docPath?: string | null,
+  syntaxOpts?: ExportSyntaxOptions,
 ): Promise<void> {
   const cleanTitle = title.replace(/\.[^.]+$/, '') || '未命名文档';
-  const renderedBody = await renderMarkdownToCleanHtml(markdown, docPath);
+  const renderedBody = await renderMarkdownToCleanHtml(markdown, docPath, syntaxOpts);
   const katexCss = typeof document !== 'undefined' ? collectEmbeddedKatexCss() : '';
 
   const palette =
@@ -222,6 +230,15 @@ th, td { border: 1px solid ${palette.border}; padding: 8px 12px; text-align: lef
 th { background: ${palette.quoteBg}; font-weight: 600; }
 img { max-width: 100%; height: auto; border-radius: 6px; }
 hr { border: none; border-top: 1px solid ${palette.border}; margin: 24px 0; }
+ul, ol { padding-left: 1.7em; }
+ul { list-style-type: disc; }
+:is(ul, ol) ul { list-style-type: circle; }
+:is(ul, ol) :is(ul, ol) ul { list-style-type: square; }
+:is(ul, ol) :is(ul, ol) :is(ul, ol) ul { list-style-type: disc; }
+:is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul { list-style-type: circle; }
+:is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul { list-style-type: square; }
+li:has(> input[type="checkbox"]),
+li:has(> p:first-child > input[type="checkbox"]) { list-style-type: none; }
 @media print {
   body { background: #fff; padding: 0; }
   article { max-width: none; padding: 0; border-radius: 0; }

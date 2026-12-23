@@ -348,7 +348,11 @@ export const api = {
     mimeType: string;
     base64Data: string;
     originalName?: string;
-    mode?: 'doc-assets' | 'shared-assets';
+    mode?: 'doc-assets' | 'assets-folder' | 'same-folder' | 'custom-folder' | 'shared-assets';
+    customFolder?: string;
+    preferRelativePath?: boolean;
+    useDotSlashPrefix?: boolean;
+    escapeUrl?: boolean;
   }) =>
     requestJson<{
       ok: boolean;

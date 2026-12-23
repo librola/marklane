@@ -14,6 +14,8 @@ import {
   Palette,
   PanelLeft,
   Save,
+  Search,
+  Settings,
   ShieldAlert,
   X,
 } from 'lucide-react';
@@ -44,17 +46,25 @@ import {
   extractOutline,
   type OutlineItem,
 } from './editor/markdownCodec';
-import { WysiwygEditor } from './editor/WysiwygEditor';
-import { SourceEditor } from './editor/SourceEditor';
+import { WysiwygEditor, type WysiwygEditorHandle } from './editor/WysiwygEditor';
+import { SourceEditor, type SourceEditorHandle } from './editor/SourceEditor';
 import { Sidebar, type SidebarTab } from './components/Sidebar';
 import { ExportModal } from './components/ExportModal';
 import { HistoryModal } from './components/HistoryModal';
 import { ConflictModal } from './components/ConflictModal';
 import { CommandPalette, type PaletteCommand } from './components/CommandPalette';
+import { SettingsModal, type SettingsSectionId } from './components/SettingsModal';
+import { FindReplaceBar, type FindReplaceState } from './components/FindReplaceBar';
+import {
+  DEFAULT_PREFERENCES,
+  loadPreferences,
+  savePreferences,
+  type EditorPreferences,
+  type PaperWidth,
+  type ThemeId,
+} from './editor/preferences';
 
-type ThemeId = 'light' | 'sepia' | 'dark';
 type ViewMode = 'wysiwyg' | 'split' | 'source';
-type PaperWidth = 'compact' | 'normal' | 'wide';
 
 const THEMES: Array<{ id: ThemeId; label: string; dark: boolean; swatch: string }> = [
   { id: 'light', label: '浅色', dark: false, swatch: '#2563eb' },
@@ -96,6 +106,7 @@ interface OpenTab {
   encoding: SupportedEncoding;
   lineEnding: LineEnding;
   reloadRev: number;
+  editRev?: number;
   conflictDeferred?: boolean;
 }
 
@@ -112,56 +123,82 @@ interface PendingEntryAuth {
   reason?: 'NOT_AUTHORIZED' | 'ACL_DENIED';
 }
 
-function safeLocalGet(key: string): string | null {
-  try {
-    return typeof window !== 'undefined' ? window.localStorage.getItem(key) : null;
-  } catch {
-    return null;
-  }
-}
-
-function safeLocalSet(key: string, val: string): void {
-  try {
-    if (typeof window !== 'undefined') window.localStorage.setItem(key, val);
-  } catch {
-    // ignore storage-disabled webviews
-  }
-}
-
 let nextTabUid = 1;
 function makeTabId(): string {
   return `tab-${Date.now()}-${nextTabUid++}`;
 }
 
 export const App: React.FC = () => {
-  const hasExplicitSavedThemeRef = useRef<boolean>(
-    Boolean(safeLocalGet('fnos-md:theme')),
-  );
+  const initialPrefsBundle = useMemo(() => loadPreferences(), []);
+  const hasExplicitSavedThemeRef = useRef<boolean>(initialPrefsBundle.hasSavedTheme);
 
-  const [themeId, setThemeId] = useState<ThemeId>(() => {
-    const saved = safeLocalGet('fnos-md:theme') as ThemeId | null;
-    if (THEMES.some((t) => t.id === saved)) return saved!;
+  const [prefs, setPrefs] = useState<EditorPreferences>(() => {
+    if (initialPrefsBundle.hasSavedTheme) {
+      return initialPrefsBundle.prefs;
+    }
     const prefersDark =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-color-scheme: dark)').matches;
-    return prefersDark ? 'dark' : 'light';
+    return { ...initialPrefsBundle.prefs, theme: prefersDark ? 'dark' : 'light' };
   });
 
-  const selectTheme = useCallback((next: ThemeId) => {
+  const updatePrefs = useCallback((patch: Partial<EditorPreferences>) => {
+    if (patch.theme) {
+      hasExplicitSavedThemeRef.current = true;
+    }
+    setPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      savePreferences(next);
+      return next;
+    });
+  }, []);
+
+  const resetPrefs = useCallback(() => {
     hasExplicitSavedThemeRef.current = true;
-    safeLocalSet('fnos-md:theme', next);
-    setThemeId(next);
+    savePreferences(DEFAULT_PREFERENCES);
+    setPrefs(DEFAULT_PREFERENCES);
+  }, []);
+
+  const themeId = prefs.theme;
+  const paperWidth = prefs.paperWidth;
+  const autoSave = prefs.autoSave;
+
+  const selectTheme = useCallback(
+    (next: ThemeId) => {
+      updatePrefs({ theme: next });
+    },
+    [updatePrefs],
+  );
+  const setThemeId = useCallback(
+    (next: ThemeId | ((curr: ThemeId) => ThemeId)) => {
+      setPrefs((prev) => ({
+        ...prev,
+        theme: typeof next === 'function' ? next(prev.theme) : next,
+      }));
+    },
+    [],
+  );
+  const setPaperWidth = useCallback(
+    (next: PaperWidth) => {
+      updatePrefs({ paperWidth: next });
+    },
+    [updatePrefs],
+  );
+  const toggleAutoSave = useCallback(() => {
+    setPrefs((prev) => {
+      const next = { ...prev, autoSave: !prev.autoSave };
+      savePreferences(next);
+      return next;
+    });
   }, []);
 
   const [viewMode, setViewMode] = useState<ViewMode>('wysiwyg');
-  const [paperWidth, setPaperWidth] = useState<PaperWidth>('normal');
   const [immersive, setImmersive] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 900);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('files');
   const [focusMode, setFocusMode] = useState(false);
   const [typewriterMode, setTypewriterMode] = useState(false);
   const [syncScroll, setSyncScroll] = useState(true);
-  const [autoSave, setAutoSave] = useState(true);
   const [splitRatio, setSplitRatio] = useState(50);
 
   const [isAdmin, setIsAdmin] = useState(false);
@@ -192,12 +229,36 @@ export const App: React.FC = () => {
   const [exportOpen, setExportOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('general');
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [conflict, setConflict] = useState<ConflictState | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
+  const [findState, setFindState] = useState<FindReplaceState>({
+    open: false,
+    showReplace: false,
+    query: '',
+    replacement: '',
+    caseSensitive: false,
+    wholeWord: false,
+    isRegexp: false,
+  });
+  const [findMatches, setFindMatches] = useState<{ count: number; index: number }>({
+    count: 0,
+    index: -1,
+  });
+  const [findFocusSeq, setFindFocusSeq] = useState(0);
+  const findStateRef = useRef<FindReplaceState>(findState);
+  findStateRef.current = findState;
+  const findMatchesRef = useRef(findMatches);
+  findMatchesRef.current = findMatches;
+  const lastFocusedPaneRef = useRef<'wysiwyg' | 'source'>('wysiwyg');
+  const wysiwygRef = useRef<WysiwygEditorHandle | null>(null);
+  const sourceRef = useRef<SourceEditorHandle | null>(null);
+
   const toastTimerRef = useRef<number | null>(null);
-  const autoSaveTimersRef = useRef<Map<string, number>>(new Map());
+  const autoSaveTimersRef = useRef<Map<string, { timer: number; rev: number; delay: number }>>(new Map());
   const tabBaselineRef = useRef<Map<string, { sha256: string; content: string; encoding: SupportedEncoding; lineEnding: LineEnding }>>(new Map());
   const themeMenuRef = useRef<HTMLDivElement | null>(null);
   const panesRef = useRef<HTMLDivElement | null>(null);
@@ -247,6 +308,11 @@ export const App: React.FC = () => {
     document.documentElement.dataset.theme = themeId;
     document.documentElement.dataset.polarity = activeTheme.dark ? 'dark' : 'light';
   }, [themeId, activeTheme.dark]);
+
+  useEffect(() => {
+    document.documentElement.style.setProperty('--editor-font-size', `${prefs.fontSize}px`);
+    document.documentElement.style.setProperty('--editor-line-height', String(prefs.lineHeight));
+  }, [prefs.fontSize, prefs.lineHeight]);
 
   // Close theme popover on outside click or Escape
   useEffect(() => {
@@ -632,6 +698,7 @@ export const App: React.FC = () => {
               ...tab,
               content: nextFullMarkdown,
               dirty: isTabDirty(nextFullMarkdown, tab.encoding, tab.lineEnding, tab.doc),
+              editRev: (tab.editRev ?? 0) + 1,
               conflictDeferred: false,
             }
           : tab,
@@ -784,11 +851,11 @@ export const App: React.FC = () => {
     [saveTab],
   );
 
-  // Per-tab auto-save debounce (2.5s after typing pauses; survives tab switches; pauses on conflict or lossy warning)
+  // Per-tab auto-save debounce (keyed by per-tab editRev so editing Tab A never resets Tab B's timer)
   useEffect(() => {
     const timers = autoSaveTimersRef.current;
     if (!autoSave) {
-      for (const t of timers.values()) window.clearTimeout(t);
+      for (const entry of timers.values()) window.clearTimeout(entry.timer);
       timers.clear();
       return;
     }
@@ -804,8 +871,12 @@ export const App: React.FC = () => {
         conflict?.tabId !== tab.id;
       if (eligible) {
         eligibleIds.add(tab.id);
+        const rev = tab.editRev ?? 0;
         const prevTimer = timers.get(tab.id);
-        if (prevTimer) window.clearTimeout(prevTimer);
+        if (prevTimer && prevTimer.rev === rev && prevTimer.delay === prefs.autoSaveDelayMs) {
+          continue;
+        }
+        if (prevTimer) window.clearTimeout(prevTimer.timer);
         const tabId = tab.id;
         const timerId = window.setTimeout(() => {
           timers.delete(tabId);
@@ -813,21 +884,21 @@ export const App: React.FC = () => {
           if (latest && latest.dirty && !latest.conflictDeferred) {
             void saveTab(latest.doc.path, { silent: true });
           }
-        }, 2500);
-        timers.set(tab.id, timerId);
+        }, prefs.autoSaveDelayMs);
+        timers.set(tab.id, { timer: timerId, rev, delay: prefs.autoSaveDelayMs });
       }
     }
-    for (const [id, t] of Array.from(timers.entries())) {
+    for (const [id, entry] of Array.from(timers.entries())) {
       if (!eligibleIds.has(id)) {
-        window.clearTimeout(t);
+        window.clearTimeout(entry.timer);
         timers.delete(id);
       }
     }
-  }, [autoSave, tabs, conflict?.tabId, saveTab]);
+  }, [autoSave, prefs.autoSaveDelayMs, tabs, conflict?.tabId, saveTab]);
 
   useEffect(() => {
     return () => {
-      for (const t of autoSaveTimersRef.current.values()) window.clearTimeout(t);
+      for (const entry of autoSaveTimersRef.current.values()) window.clearTimeout(entry.timer);
       autoSaveTimersRef.current.clear();
     };
   }, []);
@@ -842,7 +913,76 @@ export const App: React.FC = () => {
     [activeTab?.content, activeIsPlainText],
   );
 
-  const anyModalOpen = exportOpen || historyOpen || paletteOpen || Boolean(conflict);
+  const anyModalOpen = exportOpen || historyOpen || paletteOpen || settingsOpen || Boolean(conflict);
+
+  // Sync in-document Find & Replace highlights in WYSIWYG mode
+  const runWysiwygSearch = useCallback(
+    (next: FindReplaceState, preserveIndex?: number) => {
+      if (!next.open || effectiveViewMode === 'source') return;
+      const res = wysiwygRef.current?.search(next.query, {
+        isCaseSensitive: next.caseSensitive,
+        isWholeWord: next.wholeWord,
+        isRegexp: next.isRegexp,
+        highlightIndex: preserveIndex,
+      }) ?? { count: 0, index: -1 };
+      setFindMatches(res);
+    },
+    [effectiveViewMode],
+  );
+
+  const handleWysiwygSearchContentChanged = useCallback(() => {
+    const cur = findStateRef.current;
+    if (!cur.open || !cur.query) return;
+    const prevIdx = findMatchesRef.current.index;
+    runWysiwygSearch(cur, prevIdx >= 0 ? prevIdx : -1);
+  }, [runWysiwygSearch]);
+
+  const openInDocFind = useCallback(
+    (showReplace: boolean) => {
+      if (!activeTab) return;
+      const targetSource =
+        effectiveViewMode === 'source' ||
+        (effectiveViewMode === 'split' && lastFocusedPaneRef.current === 'source');
+      if (targetSource) {
+        sourceRef.current?.openSearch();
+        return;
+      }
+      setFindState((prev) => ({
+        ...prev,
+        open: true,
+        showReplace: showReplace ? Boolean(activeTab.doc.permissions.writable) : prev.open ? prev.showReplace : false,
+      }));
+      setFindFocusSeq((n) => n + 1);
+    },
+    [activeTab, effectiveViewMode],
+  );
+
+  useEffect(() => {
+    if (!findState.open) {
+      wysiwygRef.current?.clearSearch();
+      setFindMatches({ count: 0, index: -1 });
+      return;
+    }
+    if (effectiveViewMode === 'source') {
+      setFindState((prev) => ({ ...prev, open: false }));
+      return;
+    }
+    runWysiwygSearch(findState);
+  }, [
+    findState.open,
+    findState.query,
+    findState.caseSensitive,
+    findState.wholeWord,
+    findState.isRegexp,
+    activePath,
+    effectiveViewMode,
+    runWysiwygSearch,
+  ]);
+
+  const openSettings = useCallback((section: SettingsSectionId = 'general') => {
+    setSettingsSection(section);
+    setSettingsOpen(true);
+  }, []);
 
   // Global keyboard shortcuts (exact modifiers; paused while modals are open)
   useEffect(() => {
@@ -860,6 +1000,15 @@ export const App: React.FC = () => {
       } else if (mod && !e.altKey && e.shiftKey && key === 'p') {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+      } else if (mod && !e.altKey && !e.shiftKey && e.key === ',') {
+        e.preventDefault();
+        openSettings('general');
+      } else if (mod && !e.altKey && !e.shiftKey && key === 'f' && activeTab) {
+        e.preventDefault();
+        openInDocFind(false);
+      } else if (mod && !e.altKey && !e.shiftKey && key === 'h' && activeTab) {
+        e.preventDefault();
+        openInDocFind(true);
       } else if (mod && !e.altKey && !e.shiftKey && e.key === '/' && !activeIsPlainText) {
         e.preventDefault();
         setViewMode((m) => (m === 'source' ? 'wysiwyg' : 'source'));
@@ -883,7 +1032,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [saveActiveTab, immersive, activeTab, activeIsPlainText, anyModalOpen, themeMenuOpen]);
+  }, [saveActiveTab, immersive, activeTab, activeIsPlainText, anyModalOpen, themeMenuOpen, openSettings, openInDocFind]);
 
   // File & folder operations
   const handleToggleDir = async (dirPath: string) => {
@@ -992,22 +1141,29 @@ export const App: React.FC = () => {
 
   const handleCreateEntry = async (parentDir: string, kind: 'file' | 'directory') => {
     const label = kind === 'file' ? '新建 Markdown / 纯文本文件名' : '新建文件夹名称';
-    const name = window.prompt(label, kind === 'file' ? '未命名笔记.md' : '新文件夹');
+    const defaultFileName = `未命名笔记${prefs.defaultFileExtension}`;
+    const name = window.prompt(label, kind === 'file' ? defaultFileName : '新文件夹');
     if (!name || !name.trim()) return;
     try {
+      const eol = prefs.defaultLineEnding === 'CRLF' ? '\r\n' : '\n';
       const created = await api.createEntry({
         parentDir,
         name: name.trim(),
         kind,
         content:
           kind === 'file' && !/\.txt$/i.test(name.trim())
-            ? `# ${name.trim().replace(/\.[^.]+$/, '')}\n\n`
+            ? `# ${name.trim().replace(/\.[^.]+$/, '')}${eol}${eol}`
             : '',
       });
       await loadDirectory(parentDir);
       setExpandedDirs((prev) => ({ ...prev, [parentDir]: true }));
       if (kind === 'file') {
         await openDocument(created.path);
+        if (/\.txt$/i.test(created.name) && prefs.defaultLineEnding === 'CRLF') {
+          setTabs((prev) =>
+            prev.map((t) => (t.doc.path === created.path ? { ...t, lineEnding: 'CRLF' } : t)),
+          );
+        }
       }
       showToast(kind === 'file' ? `已创建 ${created.name}` : `已新建文件夹 ${created.name}`);
     } catch (err) {
@@ -1274,7 +1430,11 @@ export const App: React.FC = () => {
         mimeType: file.type,
         base64Data,
         originalName: file.name,
-        mode: 'doc-assets',
+        mode: prefs.imageInsertMode,
+        customFolder: prefs.imageCustomFolder,
+        preferRelativePath: prefs.imagePreferRelativePath,
+        useDotSlashPrefix: prefs.imageUseDotSlashPrefix,
+        escapeUrl: prefs.imageEscapeUrl,
       });
       showToast(`已保存图片至 ${res.relativeMarkdownPath}`);
       return res.relativeMarkdownPath;
@@ -1297,7 +1457,7 @@ export const App: React.FC = () => {
       tabBaselineRef.current.delete(tab.id);
       const timer = autoSaveTimersRef.current.get(tab.id);
       if (timer) {
-        window.clearTimeout(timer);
+        window.clearTimeout(timer.timer);
         autoSaveTimersRef.current.delete(tab.id);
       }
     }
@@ -1404,7 +1564,66 @@ export const App: React.FC = () => {
           run: () => setHistoryOpen(true),
         },
       );
+      cmds.push(
+        {
+          id: 'find-in-doc',
+          category: '编辑',
+          label: '在当前文档中查找',
+          shortcut: 'Ctrl+F',
+          run: () => openInDocFind(false),
+        },
+        {
+          id: 'replace-in-doc',
+          category: '编辑',
+          label: '在当前文档中查找并替换',
+          shortcut: 'Ctrl+H',
+          run: () => openInDocFind(true),
+        },
+      );
+      if (!activeIsPlainText && !activeTab.doc.largeFileMode && effectiveViewMode !== 'source') {
+        cmds.push(
+          {
+            id: 'copy-as-markdown',
+            category: '编辑',
+            label: '复制选区为 Markdown',
+            run: () => {
+              wysiwygRef.current?.copyAsMarkdown();
+              showToast('已复制为 Markdown');
+            },
+          },
+          {
+            id: 'copy-as-html',
+            category: '编辑',
+            label: '复制选区为 HTML',
+            run: () => {
+              wysiwygRef.current?.copyAsHtml();
+              showToast('已复制为 HTML');
+            },
+          },
+        );
+      }
     }
+    cmds.push(
+      {
+        id: 'open-settings',
+        category: '设置',
+        label: '打开偏好设置（缩进 / Markdown / 图像 / 编辑器）',
+        shortcut: 'Ctrl+,',
+        run: () => openSettings('general'),
+      },
+      {
+        id: 'open-settings-markdown',
+        category: '设置',
+        label: '配置 Markdown 缩进与列表符号',
+        run: () => openSettings('markdown'),
+      },
+      {
+        id: 'open-settings-image',
+        category: '设置',
+        label: '配置粘贴图片保存目录与路径规则',
+        run: () => openSettings('image'),
+      },
+    );
     cmds.push({
       id: 'auth-dir',
       category: '飞牛',
@@ -1420,7 +1639,7 @@ export const App: React.FC = () => {
       });
     }
     return cmds;
-  }, [saveActiveTab, focusMode, typewriterMode, activeTab, activeIsPlainText, selectTheme]);
+  }, [saveActiveTab, focusMode, typewriterMode, activeTab, activeIsPlainText, effectiveViewMode, selectTheme, openSettings, openInDocFind, showToast]);
 
   // Split drag handler using Pointer Events + real container width
   const startSplitResize = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1529,6 +1748,23 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="fnos-icon-btn"
+            onClick={() => {
+              if (!activeTab) return;
+              if (findState.open && effectiveViewMode !== 'source' && lastFocusedPaneRef.current !== 'source') {
+                setFindState((prev) => ({ ...prev, open: false }));
+                return;
+              }
+              openInDocFind(false);
+            }}
+            disabled={!activeTab}
+            title="文档内查找与替换 (Ctrl+F / Ctrl+H)"
+          >
+            <Search size={15} />
+          </button>
+
+          <button
+            type="button"
+            className="fnos-icon-btn"
             onClick={() => setHistoryOpen(true)}
             disabled={!activeTab}
             title="本地时光机"
@@ -1590,6 +1826,15 @@ export const App: React.FC = () => {
               </div>
             )}
           </div>
+
+          <button
+            type="button"
+            className="fnos-icon-btn"
+            onClick={() => openSettings('general')}
+            title="偏好设置 (Ctrl+,)"
+          >
+            <Settings size={15} />
+          </button>
 
           <button
             type="button"
@@ -1772,12 +2017,51 @@ export const App: React.FC = () => {
               )}
 
               <div ref={panesRef} className={`fnos-panes mode-${effectiveViewMode}`}>
+                {effectiveViewMode !== 'source' && (
+                  <FindReplaceBar
+                    state={findState}
+                    focusSeq={findFocusSeq}
+                    matchCount={findMatches.count}
+                    activeIndex={findMatches.index}
+                    editable={activeTab.doc.permissions.writable}
+                    onChange={(patch) => setFindState((prev) => ({ ...prev, ...patch }))}
+                    onFindNext={() => {
+                      const res = wysiwygRef.current?.find('next');
+                      if (res) setFindMatches(res);
+                    }}
+                    onFindPrev={() => {
+                      const res = wysiwygRef.current?.find('prev');
+                      if (res) setFindMatches(res);
+                    }}
+                    onReplaceOne={() => {
+                      const res = wysiwygRef.current?.replace(findState.replacement, {
+                        isSingle: true,
+                        isCaseSensitive: findState.caseSensitive,
+                        isWholeWord: findState.wholeWord,
+                        isRegexp: findState.isRegexp,
+                      });
+                      if (res) setFindMatches(res);
+                    }}
+                    onReplaceAll={() => {
+                      const res = wysiwygRef.current?.replace(findState.replacement, {
+                        isSingle: false,
+                        isCaseSensitive: findState.caseSensitive,
+                        isWholeWord: findState.wholeWord,
+                        isRegexp: findState.isRegexp,
+                      });
+                      if (res) setFindMatches(res);
+                    }}
+                    onClose={() => setFindState((prev) => ({ ...prev, open: false }))}
+                  />
+                )}
+
                 {(effectiveViewMode === 'wysiwyg' || effectiveViewMode === 'split') && (
                   <div
                     className="fnos-pane wysiwyg-pane"
                     style={effectiveViewMode === 'split' ? { width: `${splitRatio}%` } : undefined}
                   >
                     <WysiwygEditor
+                      ref={wysiwygRef}
                       markdown={activeTab.content}
                       docKey={`${activeTab.doc.path}:${activeTab.reloadRev}`}
                       docPath={activeTab.doc.path}
@@ -1785,7 +2069,12 @@ export const App: React.FC = () => {
                       isDark={activeTheme.dark}
                       focusMode={focusMode}
                       typewriterMode={typewriterMode}
+                      preferences={prefs}
                       onChangeMarkdown={updateActiveContent}
+                      onSearchContentChanged={handleWysiwygSearchContentChanged}
+                      onFocusPane={() => {
+                        lastFocusedPaneRef.current = 'wysiwyg';
+                      }}
                       onScrollRatio={(ratio) => {
                         if (syncScroll && effectiveViewMode === 'split') setSourceScrollRatio(ratio);
                       }}
@@ -1814,13 +2103,23 @@ export const App: React.FC = () => {
                     style={effectiveViewMode === 'split' ? { width: `${100 - splitRatio}%` } : undefined}
                   >
                     <SourceEditor
+                      ref={sourceRef}
                       docKey={`${activeTab.doc.path}:${activeTab.reloadRev}`}
                       value={activeTab.content}
                       editable={activeTab.doc.permissions.writable}
                       isDark={activeTheme.dark}
                       largeFileMode={activeTab.doc.largeFileMode}
                       plainTextMode={activeIsPlainText}
+                      tabSize={prefs.tabSize}
+                      fontSize={prefs.fontSize}
+                      lineHeight={prefs.lineHeight}
                       onChange={updateActiveContent}
+                      onUploadImage={handleUploadImage}
+                      imageApplyToPasted={prefs.imageApplyToPasted}
+                      imageApplyToDropped={prefs.imageApplyToDropped}
+                      onFocusPane={() => {
+                        lastFocusedPaneRef.current = 'source';
+                      }}
                       onScrollRatio={(ratio) => {
                         if (syncScroll && effectiveViewMode === 'split') setWysiwygScrollRatio(ratio);
                       }}
@@ -1865,6 +2164,7 @@ export const App: React.FC = () => {
                 {stats && (
                   <>
                     <span>{stats.words} 字</span>
+                    <span className="hide-mobile">{stats.characters} 字符</span>
                     {stats.readingMinutes > 0 && <span>约 {stats.readingMinutes} 分钟阅读</span>}
                     <span className="hide-mobile">{stats.lines} 行</span>
                   </>
@@ -1904,7 +2204,7 @@ export const App: React.FC = () => {
                 <button
                   type="button"
                   className={`fnos-status-toggle ${autoSave ? 'active' : ''}`}
-                  onClick={() => setAutoSave((v) => !v)}
+                  onClick={toggleAutoSave}
                 >
                   自动保存
                 </button>
@@ -1966,6 +2266,11 @@ export const App: React.FC = () => {
         docPath={activeTab?.doc.path ?? null}
         currentTheme={themeId}
         isPlainText={activeIsPlainText}
+        syntaxOpts={{
+          math: prefs.math,
+          footnote: prefs.footnote,
+          superSubScript: prefs.superSubScript,
+        }}
         onClose={() => setExportOpen(false)}
         onToast={showToast}
       />
@@ -2035,6 +2340,15 @@ export const App: React.FC = () => {
         open={paletteOpen}
         commands={paletteCommands}
         onClose={() => setPaletteOpen(false)}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        initialSection={settingsSection}
+        prefs={prefs}
+        onChange={updatePrefs}
+        onReset={resetPrefs}
+        onClose={() => setSettingsOpen(false)}
       />
 
       {toast && <div className="fnos-toast">{toast}</div>}

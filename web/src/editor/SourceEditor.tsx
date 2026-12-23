@@ -1,6 +1,10 @@
-import React, { useEffect, useRef } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
 import type { Compartment } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
+
+export interface SourceEditorHandle {
+  openSearch: () => void;
+}
 
 export interface SourceEditorProps {
   docKey: string;
@@ -9,10 +13,17 @@ export interface SourceEditorProps {
   isDark: boolean;
   largeFileMode: boolean;
   plainTextMode?: boolean;
+  tabSize?: number;
+  fontSize?: number;
+  lineHeight?: number;
   onChange: (next: string) => void;
   onScrollRatio?: (ratio: number) => void;
   externalScrollRatio?: number | null;
   jumpToLine?: { line: number; seq: number } | null;
+  onUploadImage?: (file: File) => Promise<string | null>;
+  imageApplyToPasted?: boolean;
+  imageApplyToDropped?: boolean;
+  onFocusPane?: () => void;
 }
 
 /**
@@ -20,27 +31,40 @@ export interface SourceEditorProps {
  * - Reads latestValueRef & pendingJumpRef after async chunk import so no edits or jumps are lost.
  * - Uses Compartments for isDark & editable so theme switches preserve undo history and cursor.
  */
-export const SourceEditor: React.FC<SourceEditorProps> = ({
-  docKey,
-  value,
-  editable,
-  isDark,
-  largeFileMode,
-  plainTextMode = false,
-  onChange,
-  onScrollRatio,
-  externalScrollRatio,
-  jumpToLine,
-}) => {
+export const SourceEditor = forwardRef<SourceEditorHandle, SourceEditorProps>(
+  (
+    {
+      docKey,
+      value,
+      editable,
+      isDark,
+      largeFileMode,
+      plainTextMode = false,
+      tabSize = 4,
+      fontSize = 14,
+      lineHeight = 1.7,
+      onChange,
+      onScrollRatio,
+      externalScrollRatio,
+      jumpToLine,
+      onUploadImage,
+      imageApplyToPasted = true,
+      imageApplyToDropped = true,
+      onFocusPane,
+    },
+    ref,
+  ) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const cmModulesRef = useRef<{
     cmView: typeof import('@codemirror/view');
     cmState: typeof import('@codemirror/state');
     cmLang: typeof import('@codemirror/language');
+    cmSearch: typeof import('@codemirror/search');
     themeComp: Compartment;
     editableComp: Compartment;
     highlightComp: Compartment;
+    indentComp: Compartment;
     darkHighlightStyle: import('@codemirror/language').HighlightStyle;
   } | null>(null);
 
@@ -49,28 +73,61 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
   const pendingJumpRef = useRef<{ line: number; seq: number } | null>(jumpToLine ?? null);
   const onChangeRef = useRef(onChange);
   const onScrollRef = useRef(onScrollRatio);
+  const onUploadRef = useRef(onUploadImage);
+  const applyPastedRef = useRef(imageApplyToPasted);
+  const applyDroppedRef = useRef(imageApplyToDropped);
+  const onFocusPaneRef = useRef(onFocusPane);
   const editableRef = useRef(editable);
   const isDarkRef = useRef(isDark);
+  const tabSizeRef = useRef(tabSize);
+  const fontSizeRef = useRef(fontSize);
+  const lineHeightRef = useRef(lineHeight);
   const syncingRef = useRef(false);
 
   latestValueRef.current = value;
   onChangeRef.current = onChange;
   onScrollRef.current = onScrollRatio;
+  onUploadRef.current = onUploadImage;
+  applyPastedRef.current = imageApplyToPasted;
+  applyDroppedRef.current = imageApplyToDropped;
+  onFocusPaneRef.current = onFocusPane;
   editableRef.current = editable;
   isDarkRef.current = isDark;
+  tabSizeRef.current = tabSize;
+  fontSizeRef.current = fontSize;
+  lineHeightRef.current = lineHeight;
 
-  const buildThemeExt = (cmView: typeof import('@codemirror/view'), dark: boolean) =>
+  useImperativeHandle(
+    ref,
+    () => ({
+      openSearch() {
+        const view = viewRef.current;
+        const mods = cmModulesRef.current;
+        if (!view || !mods) return;
+        view.focus();
+        mods.cmSearch.openSearchPanel(view);
+      },
+    }),
+    [],
+  );
+
+  const buildThemeExt = (
+    cmView: typeof import('@codemirror/view'),
+    dark: boolean,
+    fSize: number,
+    lHeight: number,
+  ) =>
     cmView.EditorView.theme(
       {
         '&': {
           height: '100%',
-          fontSize: '14px',
+          fontSize: `${Math.max(12, Math.min(22, fSize - 1))}px`,
           backgroundColor: 'transparent',
           color: 'var(--text-primary)',
         },
         '.cm-scroller': {
           fontFamily: 'var(--font-mono)',
-          lineHeight: '1.7',
+          lineHeight: String(lHeight),
           padding: '24px 16px 64px',
         },
         '.cm-gutters': {
@@ -115,6 +172,7 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
       const themeComp = new cmState.Compartment();
       const editableComp = new cmState.Compartment();
       const highlightComp = new cmState.Compartment();
+      const indentComp = new cmState.Compartment();
 
       const t = lezerHighlight.tags;
       const darkHighlightStyle = cmLang.HighlightStyle.define([
@@ -148,6 +206,10 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
           cmState.EditorState.readOnly.of(!editableRef.current),
           cmView.EditorView.editable.of(editableRef.current),
         ]),
+        indentComp.of([
+          cmState.EditorState.tabSize.of(tabSizeRef.current),
+          cmLang.indentUnit.of(' '.repeat(tabSizeRef.current)),
+        ]),
         cmView.EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             const nextText = update.state.doc.toString();
@@ -155,7 +217,98 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
             onChangeRef.current(nextText);
           }
         }),
-        themeComp.of(buildThemeExt(cmView, isDarkRef.current)),
+        cmView.EditorView.domEventHandlers({
+          focus() {
+            onFocusPaneRef.current?.();
+            return false;
+          },
+          paste(event, view) {
+            if (plainTextMode || !editableRef.current || !onUploadRef.current) {
+              return false;
+            }
+            const items = event.clipboardData?.items;
+            if (!items) return false;
+            const imageFiles: File[] = [];
+            for (const item of Array.from(items)) {
+              if (item.type.startsWith('image/')) {
+                const file = item.getAsFile();
+                if (file) imageFiles.push(file);
+              }
+            }
+            if (imageFiles.length === 0) return false;
+            if (!applyPastedRef.current) {
+              const hasTextFallback =
+                Boolean(event.clipboardData?.getData('text/plain')) ||
+                Boolean(event.clipboardData?.getData('text/html'));
+              if (!hasTextFallback) {
+                event.preventDefault();
+                return true;
+              }
+              return false;
+            }
+            event.preventDefault();
+            const fromPos = view.state.selection.main.from;
+            const toPos = view.state.selection.main.to;
+            void (async () => {
+              const snippets: string[] = [];
+              for (const file of imageFiles) {
+                if (!editableRef.current || viewRef.current !== view) return;
+                const relPath = await onUploadRef.current?.(file);
+                if (relPath) {
+                  const alt =
+                    ((file.name || 'image').replace(/\.[^.]+$/, '') || 'image')
+                      .replace(/[\[\]\r\n]/g, '')
+                      .trim() || 'image';
+                  snippets.push(`![${alt}](${relPath})`);
+                }
+              }
+              if (!editableRef.current || viewRef.current !== view || snippets.length === 0) return;
+              const docLen = view.state.doc.length;
+              const safeFrom = Math.min(fromPos, docLen);
+              const safeTo = Math.min(Math.max(safeFrom, toPos), docLen);
+              const joined = snippets.join('\n');
+              view.dispatch({
+                changes: { from: safeFrom, to: safeTo, insert: joined },
+                selection: { anchor: safeFrom + joined.length },
+              });
+            })();
+            return true;
+          },
+          drop(event, view) {
+            const files = event.dataTransfer?.files;
+            if (!files || files.length === 0) return false;
+            event.preventDefault();
+            if (plainTextMode || !editableRef.current || !onUploadRef.current || !applyDroppedRef.current) {
+              return true;
+            }
+            const imageFiles = Array.from(files).filter((f) => f.type.startsWith('image/'));
+            if (imageFiles.length === 0) return true;
+            const dropPos = view.posAtCoords({ x: event.clientX, y: event.clientY }) ?? view.state.selection.main.head;
+            void (async () => {
+              const snippets: string[] = [];
+              for (const file of imageFiles) {
+                if (!editableRef.current || viewRef.current !== view) return;
+                const relPath = await onUploadRef.current?.(file);
+                if (relPath) {
+                  const alt =
+                    ((file.name || 'image').replace(/\.[^.]+$/, '') || 'image')
+                      .replace(/[\[\]\r\n]/g, '')
+                      .trim() || 'image';
+                  snippets.push(`![${alt}](${relPath})`);
+                }
+              }
+              if (!editableRef.current || viewRef.current !== view || snippets.length === 0) return;
+              const safePos = Math.min(dropPos, view.state.doc.length);
+              const joined = snippets.join('\n') + '\n';
+              view.dispatch({
+                changes: { from: safePos, to: safePos, insert: joined },
+                selection: { anchor: safePos + joined.length },
+              });
+            })();
+            return true;
+          },
+        }),
+        themeComp.of(buildThemeExt(cmView, isDarkRef.current, fontSizeRef.current, lineHeightRef.current)),
       ];
 
       if (!largeFileMode && !plainTextMode) {
@@ -187,9 +340,11 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
         cmView,
         cmState,
         cmLang,
+        cmSearch,
         themeComp,
         editableComp,
         highlightComp,
+        indentComp,
         darkHighlightStyle,
       };
       lastEmittedRef.current = initialDoc;
@@ -222,7 +377,7 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
     const view = viewRef.current;
     const mods = cmModulesRef.current;
     if (!view || !mods) return;
-    const effects = [mods.themeComp.reconfigure(buildThemeExt(mods.cmView, isDark))];
+    const effects = [mods.themeComp.reconfigure(buildThemeExt(mods.cmView, isDark, fontSize, lineHeight))];
     if (!largeFileMode && !plainTextMode) {
       effects.push(
         mods.highlightComp.reconfigure(
@@ -236,7 +391,20 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
     view.dispatch({
       effects,
     });
-  }, [isDark, largeFileMode, plainTextMode]);
+  }, [isDark, fontSize, lineHeight, largeFileMode, plainTextMode]);
+
+  // Dynamically reconfigure tabSize / indentUnit without losing undo history
+  useEffect(() => {
+    const view = viewRef.current;
+    const mods = cmModulesRef.current;
+    if (!view || !mods) return;
+    view.dispatch({
+      effects: mods.indentComp.reconfigure([
+        mods.cmState.EditorState.tabSize.of(tabSize),
+        mods.cmLang.indentUnit.of(' '.repeat(tabSize)),
+      ]),
+    });
+  }, [tabSize]);
 
   // Dynamically reconfigure editable without destroying EditorView or undo stack
   useEffect(() => {
@@ -294,4 +462,6 @@ export const SourceEditor: React.FC<SourceEditorProps> = ({
   }, [jumpToLine]);
 
   return <div ref={hostRef} className="fnos-source-editor" />;
-};
+});
+
+SourceEditor.displayName = 'SourceEditor';
