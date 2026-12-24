@@ -41,6 +41,7 @@ export interface EditorPreferences {
   trimUnnecessaryCodeBlockEmptyLines: boolean;
 
   // Markdown syntax & Typora-style indentation
+  renderNonMdAsMarkdown: boolean; // default false: non-.md files (e.g. .txt) render as clean paper plain text without Markdown syntax parsing
   indentWidth: 1 | 2 | 3 | 4; // list nested indentation spaces
   alignListIndentation: boolean; // align sub-items / continuation lines with text
   preferLooseListItem: boolean;
@@ -83,6 +84,7 @@ export const DEFAULT_PREFERENCES: EditorPreferences = {
   autoMoveCheckedToEnd: false,
   trimUnnecessaryCodeBlockEmptyLines: false,
 
+  renderNonMdAsMarkdown: false,
   indentWidth: 2,
   alignListIndentation: false,
   preferLooseListItem: false,
@@ -217,6 +219,10 @@ export function sanitizePreferences(raw: Partial<EditorPreferences> | null | und
         ? src.trimUnnecessaryCodeBlockEmptyLines
         : DEFAULT_PREFERENCES.trimUnnecessaryCodeBlockEmptyLines,
 
+    renderNonMdAsMarkdown:
+      typeof src.renderNonMdAsMarkdown === 'boolean'
+        ? src.renderNonMdAsMarkdown
+        : DEFAULT_PREFERENCES.renderNonMdAsMarkdown,
     indentWidth,
     alignListIndentation:
       typeof src.alignListIndentation === 'boolean'

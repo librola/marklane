@@ -116,8 +116,54 @@ export const SourceEditor = forwardRef<SourceEditorHandle, SourceEditorProps>(
     dark: boolean,
     fSize: number,
     lHeight: number,
-  ) =>
-    cmView.EditorView.theme(
+    isPlainText: boolean,
+  ) => {
+    if (isPlainText) {
+      return cmView.EditorView.theme(
+        {
+          '&': {
+            height: '100%',
+            fontSize: `${fSize}px`,
+            backgroundColor: 'var(--desk-bg)',
+            color: 'var(--text-primary)',
+          },
+          '&.cm-focused': {
+            outline: 'none',
+          },
+          '.cm-scroller': {
+            fontFamily: 'var(--font-sans)',
+            lineHeight: String(lHeight),
+            padding: '20px 24px 0',
+            boxSizing: 'border-box',
+            display: 'flex',
+            justifyContent: 'center',
+            alignItems: 'flex-start',
+          },
+          '.cm-content': {
+            width: '100%',
+            maxWidth: 'var(--paper-max)',
+            flex: '0 1 var(--paper-max)',
+            minHeight: 'calc(100% - 40px)',
+            marginBottom: '64px',
+            padding: '40px 48px 72px',
+            backgroundColor: 'var(--paper-bg)',
+            borderRadius: '14px',
+            boxShadow: 'var(--shadow-paper)',
+            border: '1px solid var(--border-subtle)',
+            boxSizing: 'border-box',
+            caretColor: 'var(--accent)',
+          },
+          '.cm-line': {
+            padding: '0',
+          },
+          '.cm-cursor': {
+            borderLeftColor: 'var(--accent)',
+          },
+        },
+        { dark },
+      );
+    }
+    return cmView.EditorView.theme(
       {
         '&': {
           height: '100%',
@@ -144,6 +190,7 @@ export const SourceEditor = forwardRef<SourceEditorHandle, SourceEditorProps>(
       },
       { dark },
     );
+  };
 
   useEffect(() => {
     let destroyed = false;
@@ -191,8 +238,7 @@ export const SourceEditor = forwardRef<SourceEditorHandle, SourceEditorProps>(
       const filteredDefaultKeymap = cmCmds.defaultKeymap.filter((b) => b.key !== 'Mod-/');
 
       const extensions = [
-        cmView.lineNumbers(),
-        cmView.highlightActiveLine(),
+        ...(!plainTextMode ? [cmView.lineNumbers(), cmView.highlightActiveLine()] : []),
         cmView.EditorView.lineWrapping,
         cmCmds.history(),
         cmSearch.search(),
@@ -308,7 +354,15 @@ export const SourceEditor = forwardRef<SourceEditorHandle, SourceEditorProps>(
             return true;
           },
         }),
-        themeComp.of(buildThemeExt(cmView, isDarkRef.current, fontSizeRef.current, lineHeightRef.current)),
+        themeComp.of(
+          buildThemeExt(
+            cmView,
+            isDarkRef.current,
+            fontSizeRef.current,
+            lineHeightRef.current,
+            plainTextMode,
+          ),
+        ),
       ];
 
       if (!largeFileMode && !plainTextMode) {
@@ -377,7 +431,9 @@ export const SourceEditor = forwardRef<SourceEditorHandle, SourceEditorProps>(
     const view = viewRef.current;
     const mods = cmModulesRef.current;
     if (!view || !mods) return;
-    const effects = [mods.themeComp.reconfigure(buildThemeExt(mods.cmView, isDark, fontSize, lineHeight))];
+    const effects = [
+      mods.themeComp.reconfigure(buildThemeExt(mods.cmView, isDark, fontSize, lineHeight, plainTextMode)),
+    ];
     if (!largeFileMode && !plainTextMode) {
       effects.push(
         mods.highlightComp.reconfigure(
@@ -461,7 +517,12 @@ export const SourceEditor = forwardRef<SourceEditorHandle, SourceEditorProps>(
     pendingJumpRef.current = null;
   }, [jumpToLine]);
 
-  return <div ref={hostRef} className="fnos-source-editor" />;
+  return (
+    <div
+      ref={hostRef}
+      className={`fnos-source-editor${plainTextMode ? ' plain-text-paper' : ''}${!editable ? ' is-readonly' : ''}`}
+    />
+  );
 });
 
 SourceEditor.displayName = 'SourceEditor';

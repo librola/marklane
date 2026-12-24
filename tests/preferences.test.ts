@@ -6,12 +6,18 @@ import {
 } from '../web/src/editor/preferences';
 
 describe('EditorPreferences & Indentation Preview', () => {
-  it('defaults autoSave to false and readOnlyMode to false', () => {
+  it('defaults autoSave, readOnlyMode, and renderNonMdAsMarkdown to false', () => {
     expect(DEFAULT_PREFERENCES.autoSave).toBe(false);
     expect(DEFAULT_PREFERENCES.readOnlyMode).toBe(false);
-    const clean = sanitizePreferences({ autoSave: true, readOnlyMode: true });
+    expect(DEFAULT_PREFERENCES.renderNonMdAsMarkdown).toBe(false);
+    const clean = sanitizePreferences({
+      autoSave: true,
+      readOnlyMode: true,
+      renderNonMdAsMarkdown: true,
+    });
     expect(clean.autoSave).toBe(true);
     expect(clean.readOnlyMode).toBe(true);
+    expect(clean.renderNonMdAsMarkdown).toBe(true);
   });
 
   it('sanitizes out-of-range and unknown preference fields safely', () => {

@@ -482,6 +482,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {section === 'markdown' && (
               <div className="fnos-settings-group">
+                <div className="fnos-settings-section-title">非 .md 文件渲染策略</div>
+
+                <label className="fnos-setting-toggle">
+                  <input
+                    type="checkbox"
+                    checked={prefs.renderNonMdAsMarkdown}
+                    onChange={(e) => onChange({ renderNonMdAsMarkdown: e.target.checked })}
+                  />
+                  <div>
+                    <strong>对 .txt 等非 .md 文件默认启用 Markdown 渲染</strong>
+                    <span>
+                      默认关闭（以 Markdown 同款纸张样式纯净展示纯文本，不解析语法）；开启后非 .md 文件默认按 Markdown 渲染，单篇文档仍可在顶栏随时切换
+                    </span>
+                  </div>
+                </label>
+
                 <div className="fnos-settings-section-title">列表缩进与实时预览</div>
 
                 <div className="fnos-indent-card">

@@ -302,6 +302,15 @@ body,
   color: #fbbf24;
   border-color: rgba(251, 191, 36, 0.35);
 }
+.fnos-icon-text-btn.md-render-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: rgba(37, 99, 235, 0.28);
+  font-weight: 600;
+}
+[data-theme='dark'] .fnos-icon-text-btn.md-render-active {
+  border-color: rgba(96, 165, 250, 0.35);
+}
 .fnos-icon-btn:hover,
 .fnos-icon-text-btn:hover:not(.accent) {
   background: var(--surface-hover);
@@ -1178,6 +1187,25 @@ body,
   background: var(--paper-bg);
   overflow: hidden;
 }
+.fnos-source-editor.plain-text-paper {
+  background: var(--desk-bg);
+}
+.fnos-source-editor.is-readonly .cm-content {
+  cursor: default;
+  caret-color: transparent !important;
+}
+.fnos-source-editor.is-readonly .cm-cursorLayer {
+  display: none !important;
+}
+.fnos-source-editor .cm-panels {
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+}
+.fnos-source-editor .cm-search input,
+.fnos-source-editor .cm-search button {
+  border-radius: 6px;
+}
 
 /* Welcome Screen */
 .fnos-welcome {
@@ -1732,6 +1760,13 @@ body,
   .fnos-paper.muya-paper {
     padding: 20px 16px 48px;
     border-radius: 10px;
+  }
+  .fnos-source-editor.plain-text-paper .cm-scroller {
+    padding: 8px 8px 48px !important;
+  }
+  .fnos-source-editor.plain-text-paper .cm-content {
+    padding: 20px 16px 48px !important;
+    border-radius: 10px !important;
   }
   .fnos-publish-grid,
   .fnos-export-grid,

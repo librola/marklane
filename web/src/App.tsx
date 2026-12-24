@@ -6,6 +6,7 @@ import {
   Command,
   Download,
   Eye,
+  FileText,
   FolderOpen,
   History,
   Lock,
@@ -85,8 +86,8 @@ const ENCODINGS: SupportedEncoding[] = [
   'windows-1252',
 ];
 
-function isPlainTextPath(filePath?: string | null): boolean {
-  return Boolean(filePath && /\.txt$/i.test(filePath));
+function isNonMarkdownPath(filePath?: string | null): boolean {
+  return Boolean(filePath && !/\.(md|markdown|mdown|mkd|mdx)$/i.test(filePath));
 }
 
 function isTabDirty(
@@ -108,6 +109,7 @@ interface OpenTab {
   lineEnding: LineEnding;
   reloadRev: number;
   editRev?: number;
+  markdownRenderOverride?: boolean;
   conflictDeferred?: boolean;
 }
 
@@ -293,10 +295,13 @@ export const App: React.FC = () => {
     () => (conflict ? tabs.find((t) => t.doc.path === conflict.path) ?? null : null),
     [tabs, conflict],
   );
-  const activeIsPlainText = useMemo(
-    () => isPlainTextPath(activeTab?.doc.path),
+  const activeIsNonMd = useMemo(
+    () => isNonMarkdownPath(activeTab?.doc.path),
     [activeTab?.doc.path],
   );
+  const activeMarkdownRenderEnabled =
+    !activeIsNonMd || (activeTab?.markdownRenderOverride ?? prefs.renderNonMdAsMarkdown);
+  const activeIsPlainText = !activeMarkdownRenderEnabled;
   const effectiveViewMode: ViewMode =
     activeIsPlainText || activeTab?.doc.largeFileMode ? 'source' : viewMode;
   const effectiveEditable = Boolean(activeTab?.doc.permissions.writable) && !readOnlyMode;
@@ -319,6 +324,27 @@ export const App: React.FC = () => {
       showToast(enteringReadOnly ? '已开启只读模式（仅看效果，防误触修改）' : '已切换为编辑模式');
     }, 0);
   }, [showToast]);
+
+  const toggleActiveNonMdMarkdown = useCallback(() => {
+    const currentPath = activePathRef.current;
+    if (!currentPath || !isNonMarkdownPath(currentPath)) return;
+    const currentTab = tabsRef.current.find((t) => t.doc.path === currentPath);
+    if (!currentTab || currentTab.doc.largeFileMode) return;
+    const nextEnabled = !(currentTab.markdownRenderOverride ?? prefs.renderNonMdAsMarkdown);
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.doc.path === currentPath ? { ...t, markdownRenderOverride: nextEnabled } : t,
+      ),
+    );
+    if (nextEnabled) {
+      setViewMode((m) => (m === 'source' ? 'wysiwyg' : m));
+    }
+    showToast(
+      nextEnabled
+        ? '已对此文档启用 Markdown 渲染'
+        : '已切换为纯文本纸张展示（禁用 Markdown 渲染）',
+    );
+  }, [prefs.renderNonMdAsMarkdown, showToast]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = themeId;
@@ -377,7 +403,10 @@ export const App: React.FC = () => {
         setActivePath(filePath);
         setPendingEntry(null);
         if (opts?.jumpLine) {
-          if (!isPlainTextPath(filePath) && viewMode === 'wysiwyg') {
+          const rendersAsMd =
+            !isNonMarkdownPath(filePath) ||
+            Boolean(existing.markdownRenderOverride ?? prefs.renderNonMdAsMarkdown);
+          if (rendersAsMd && viewMode === 'wysiwyg') {
             setViewMode('split');
           }
           jumpSeqRef.current += 1;
@@ -408,7 +437,10 @@ export const App: React.FC = () => {
           setActivePath(doc.path);
           setPendingEntry(null);
           if (opts?.jumpLine) {
-            if (!isPlainTextPath(doc.path) && viewMode === 'wysiwyg') {
+            const rendersAsMd =
+              !isNonMarkdownPath(doc.path) ||
+              Boolean(existingCanonical.markdownRenderOverride ?? prefs.renderNonMdAsMarkdown);
+            if (rendersAsMd && viewMode === 'wysiwyg') {
               setViewMode('split');
             }
             jumpSeqRef.current += 1;
@@ -435,6 +467,7 @@ export const App: React.FC = () => {
             encoding: doc.encoding,
             lineEnding: doc.lineEnding,
             reloadRev: (idx >= 0 ? prev[idx]!.reloadRev : 0) + 1,
+            markdownRenderOverride: idx >= 0 ? prev[idx]!.markdownRenderOverride : undefined,
             conflictDeferred: false,
           };
           if (idx >= 0) {
@@ -450,7 +483,11 @@ export const App: React.FC = () => {
           showToast('检测到大文件（>2 MiB），已自动切换至轻量源码模式以保障流畅');
         }
         if (opts?.jumpLine) {
-          if (!isPlainTextPath(doc.path) && !doc.largeFileMode && viewMode === 'wysiwyg') {
+          const existingTab = tabsRef.current.find((t) => t.doc.path === doc.path);
+          const rendersAsMd =
+            !isNonMarkdownPath(doc.path) ||
+            Boolean(existingTab?.markdownRenderOverride ?? prefs.renderNonMdAsMarkdown);
+          if (rendersAsMd && !doc.largeFileMode && viewMode === 'wysiwyg') {
             setViewMode('split');
           }
           jumpSeqRef.current += 1;
@@ -486,7 +523,7 @@ export const App: React.FC = () => {
         return false;
       }
     },
-    [showToast, viewMode],
+    [showToast, viewMode, prefs.renderNonMdAsMarkdown],
   );
 
   const refreshRoots = useCallback(
@@ -1584,6 +1621,16 @@ export const App: React.FC = () => {
         },
       );
     }
+    if (activeTab && activeIsNonMd && !activeTab.doc.largeFileMode) {
+      cmds.push({
+        id: 'toggle-nonmd-markdown',
+        category: '视图',
+        label: activeMarkdownRenderEnabled
+          ? '关闭此文件的 Markdown 渲染（切换纯文本纸张展示）'
+          : '为此非 .md 文件启用 Markdown 渲染',
+        run: () => toggleActiveNonMdMarkdown(),
+      });
+    }
     cmds.push({
       id: 'toggle-readonly',
       category: '保护',
@@ -1696,6 +1743,9 @@ export const App: React.FC = () => {
     readOnlyMode,
     toggleReadOnlyMode,
     activeTab,
+    activeIsNonMd,
+    activeMarkdownRenderEnabled,
+    toggleActiveNonMdMarkdown,
     activeIsPlainText,
     effectiveViewMode,
     selectTheme,
@@ -1797,34 +1847,52 @@ export const App: React.FC = () => {
             </button>
           )}
 
-          <div className="fnos-mode-group">
+          {activeTab && activeIsNonMd && !activeTab.doc.largeFileMode && (
             <button
               type="button"
-              className={effectiveViewMode === 'wysiwyg' ? 'active' : ''}
-              onClick={() => setViewMode('wysiwyg')}
-              disabled={activeIsPlainText || Boolean(activeTab?.doc.largeFileMode)}
-              title={activeIsPlainText ? '纯文本 (.txt) 不使用 Markdown 渲染' : '所见即所得'}
+              className={`fnos-icon-text-btn ${activeMarkdownRenderEnabled ? 'md-render-active' : ''}`}
+              onClick={toggleActiveNonMdMarkdown}
+              title={
+                activeMarkdownRenderEnabled
+                  ? '已对此非 .md 文件启用 Markdown 渲染，点击切回纯文本纸张展示'
+                  : '当前以纯文本纸张展示（不解析 Markdown），点击启用 Markdown 渲染'
+              }
             >
-              <Eye size={14} />
+              <FileText size={14} />
+              <span>{activeMarkdownRenderEnabled ? 'MD 渲染' : '纯文本'}</span>
             </button>
-            <button
-              type="button"
-              className={effectiveViewMode === 'split' ? 'active' : ''}
-              onClick={() => setViewMode('split')}
-              disabled={activeIsPlainText || Boolean(activeTab?.doc.largeFileMode)}
-              title={activeIsPlainText ? '纯文本 (.txt) 不支持分屏渲染' : '左右分屏对照 (Ctrl+\\)'}
-            >
-              <Columns2 size={14} />
-            </button>
-            <button
-              type="button"
-              className={effectiveViewMode === 'source' ? 'active' : ''}
-              onClick={() => setViewMode('source')}
-              title={activeIsPlainText ? '纯文本模式' : '源码模式 (Ctrl+/)'}
-            >
-              <Code2 size={14} />
-            </button>
-          </div>
+          )}
+
+          {(!activeIsPlainText || !activeIsNonMd) && (
+            <div className="fnos-mode-group">
+              <button
+                type="button"
+                className={effectiveViewMode === 'wysiwyg' ? 'active' : ''}
+                onClick={() => setViewMode('wysiwyg')}
+                disabled={activeIsPlainText || Boolean(activeTab?.doc.largeFileMode)}
+                title={activeIsPlainText ? '纯文本模式不使用 Markdown 渲染' : '所见即所得'}
+              >
+                <Eye size={14} />
+              </button>
+              <button
+                type="button"
+                className={effectiveViewMode === 'split' ? 'active' : ''}
+                onClick={() => setViewMode('split')}
+                disabled={activeIsPlainText || Boolean(activeTab?.doc.largeFileMode)}
+                title={activeIsPlainText ? '纯文本模式不支持分屏渲染' : '左右分屏对照 (Ctrl+\\)'}
+              >
+                <Columns2 size={14} />
+              </button>
+              <button
+                type="button"
+                className={effectiveViewMode === 'source' ? 'active' : ''}
+                onClick={() => setViewMode('source')}
+                title={activeIsPlainText ? '纯文本模式' : '源码模式 (Ctrl+/)'}
+              >
+                <Code2 size={14} />
+              </button>
+            </div>
+          )}
 
           <button
             type="button"
@@ -2254,7 +2322,19 @@ export const App: React.FC = () => {
               </div>
 
               <div className="fnos-status-right">
-                {activeIsPlainText && <span className="fnos-status-badge">纯文本</span>}
+                {activeTab && activeIsNonMd && !activeTab.doc.largeFileMode && (
+                  <button
+                    type="button"
+                    className={`fnos-status-toggle ${activeMarkdownRenderEnabled ? 'active' : ''}`}
+                    onClick={toggleActiveNonMdMarkdown}
+                    title="切换此非 .md 文件是否启用 Markdown 渲染"
+                  >
+                    {activeMarkdownRenderEnabled ? 'MD 渲染' : '纯文本'}
+                  </button>
+                )}
+                {activeTab && activeIsNonMd && activeTab.doc.largeFileMode && (
+                  <span className="fnos-status-badge">纯文本</span>
+                )}
                 {effectiveViewMode === 'split' && (
                   <button
                     type="button"
