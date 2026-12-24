@@ -1792,7 +1792,7 @@ export const App: React.FC = () => {
           </button>
           <div className="fnos-brand">
             <BookOpen size={16} />
-            <span>MarkLane</span>
+            <span className="fnos-brand-name">MarkLane</span>
             {devMode && <span className="fnos-badge dev">开发沙箱</span>}
           </div>
           {activeTab && (
@@ -1830,7 +1830,7 @@ export const App: React.FC = () => {
               }
             >
               {readOnlyMode ? <Lock size={14} /> : <LockOpen size={14} />}
-              <span className={readOnlyMode ? '' : 'hide-mobile'}>
+              <span className="hide-mobile">
                 {readOnlyMode ? '只读模式' : '只读'}
               </span>
             </button>
@@ -1845,7 +1845,9 @@ export const App: React.FC = () => {
               title="保存 (Ctrl+S)"
             >
               <Save size={14} />
-              <span>{activeTab.saving ? '保存中' : activeTab.dirty ? '保存' : '已保存'}</span>
+              <span className="hide-mobile">
+                {activeTab.saving ? '保存中' : activeTab.dirty ? '保存' : '已保存'}
+              </span>
             </button>
           )}
 
@@ -1861,7 +1863,7 @@ export const App: React.FC = () => {
               }
             >
               <FileText size={14} />
-              <span>{activeMarkdownRenderEnabled ? 'MD 渲染' : '纯文本'}</span>
+              <span className="hide-mobile">{activeMarkdownRenderEnabled ? 'MD 渲染' : '纯文本'}</span>
             </button>
           )}
 
@@ -1878,7 +1880,7 @@ export const App: React.FC = () => {
               </button>
               <button
                 type="button"
-                className={effectiveViewMode === 'split' ? 'active' : ''}
+                className={`hide-mobile ${effectiveViewMode === 'split' ? 'active' : ''}`}
                 onClick={() => setViewMode('split')}
                 disabled={activeIsPlainText || Boolean(activeTab?.doc.largeFileMode)}
                 title={activeIsPlainText ? '纯文本模式不支持分屏渲染' : '左右分屏对照 (Ctrl+\\)'}
@@ -2315,7 +2317,9 @@ export const App: React.FC = () => {
                   <>
                     <span>{stats.words} 字</span>
                     <span className="hide-mobile">{stats.characters} 字符</span>
-                    {stats.readingMinutes > 0 && <span>约 {stats.readingMinutes} 分钟阅读</span>}
+                    {stats.readingMinutes > 0 && (
+                      <span className="hide-mobile">约 {stats.readingMinutes} 分钟阅读</span>
+                    )}
                     <span className="hide-mobile">{stats.lines} 行</span>
                   </>
                 )}
@@ -2349,14 +2353,14 @@ export const App: React.FC = () => {
                   <>
                     <button
                       type="button"
-                      className={`fnos-status-toggle ${focusMode ? 'active' : ''}`}
+                      className={`fnos-status-toggle hide-mobile ${focusMode ? 'active' : ''}`}
                       onClick={() => setFocusMode((v) => !v)}
                     >
                       专注
                     </button>
                     <button
                       type="button"
-                      className={`fnos-status-toggle ${typewriterMode ? 'active' : ''}`}
+                      className={`fnos-status-toggle hide-mobile ${typewriterMode ? 'active' : ''}`}
                       onClick={() => setTypewriterMode((v) => !v)}
                     >
                       打字机

@@ -276,6 +276,8 @@ body,
   border-radius: 7px;
   cursor: pointer;
   font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
 
@@ -1251,17 +1253,21 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   background: var(--sidebar-bg);
   border-top: 1px solid var(--border-subtle);
   font-size: 11.5px;
   color: var(--text-muted);
   flex-shrink: 0;
+  overflow: hidden;
 }
 .fnos-status-left,
 .fnos-status-right {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+  white-space: nowrap;
 }
 .fnos-status-toggle,
 .fnos-status-select {
@@ -1272,6 +1278,8 @@ body,
   cursor: pointer;
   padding: 2px 6px;
   border-radius: 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .fnos-status-toggle.active {
   color: var(--accent);
@@ -1733,11 +1741,31 @@ body,
 @media (max-width: 768px) {
   .hide-mobile,
   .fnos-breadcrumb {
-    display: none;
+    display: none !important;
   }
   .fnos-topbar {
     padding: 0 8px;
     gap: 4px;
+  }
+  .fnos-topbar-left,
+  .fnos-topbar-right {
+    gap: 3px;
+  }
+  .fnos-brand {
+    margin-right: 0;
+  }
+  .fnos-brand-name {
+    display: none;
+  }
+  .fnos-icon-text-btn {
+    padding: 0 7px;
+  }
+  .fnos-statusbar {
+    padding: 0 10px;
+  }
+  .fnos-status-left,
+  .fnos-status-right {
+    gap: 6px;
   }
   .fnos-sidebar-backdrop {
     display: block;
