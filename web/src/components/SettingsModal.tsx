@@ -355,7 +355,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {section === 'editor' && (
               <div className="fnos-settings-group">
-                <div className="fnos-settings-section-title">编辑交互（MarkText 完整项）</div>
+                <div className="fnos-settings-section-title">编辑交互</div>
 
                 <div className="fnos-setting-row">
                   <div className="fnos-setting-label">
@@ -664,7 +664,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="fnos-setting-row vertical">
                   <div className="fnos-setting-label">
                     <strong>粘贴或拖拽图片时…</strong>
-                    <span>严格保存在飞牛已授权的可写目录内，与 Typora / MarkText 习惯一致</span>
+                    <span>图片将保存在飞牛已授权的可写目录内</span>
                   </div>
                   <select
                     className="fnos-setting-select wide"

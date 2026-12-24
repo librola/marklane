@@ -1605,7 +1605,7 @@ export const App: React.FC = () => {
         {
           id: 'source',
           category: '视图',
-          label: '切换源码模式 (CodeMirror 6)',
+          label: '切换源码模式',
           shortcut: 'Ctrl+/',
           run: () => setViewMode((m) => (m === 'source' ? 'wysiwyg' : 'source')),
         },
@@ -2292,7 +2292,7 @@ export const App: React.FC = () => {
                   <BookOpen size={36} />
                   <h2>MarkLane - Markdown 编辑器</h2>
                   <p>
-                    纯本地受控读写 · 所见即所得 + CodeMirror 6 双引擎 · 原子保存与时光机快照 · 适配桌面与飞牛手机 App
+                    所见即所得实时排版 · 只读预览防误触 · 历史版本快照与多格式导出 · 适配桌面与飞牛手机 App
                   </p>
                   <div className="fnos-welcome-actions">
                     <button type="button" className="fnos-btn primary" onClick={handleAuthorizeUserFolder}>
