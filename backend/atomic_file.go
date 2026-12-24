@@ -58,6 +58,9 @@ func readDocumentFile(realPath, explicitEncoding string) (ReadDocumentResult, er
 	// Lstat before open to reject symlinks/FIFOs/directories without blocking.
 	st, err := os.Stat(realPath)
 	if err != nil {
+		if os.IsPermission(err) {
+			return ReadDocumentResult{}, newAppError(http.StatusForbidden, "FS_PERMISSION_DENIED", "应用进程暂无读取该文件的系统权限", nil)
+		}
 		return ReadDocumentResult{}, newAppError(http.StatusNotFound, "NOT_FOUND", "文件不存在或无法读取", nil)
 	}
 	if !st.Mode().IsRegular() {
@@ -75,7 +78,7 @@ func readDocumentFile(realPath, explicitEncoding string) (ReadDocumentResult, er
 	f, err := os.Open(realPath)
 	if err != nil {
 		if os.IsPermission(err) {
-			return ReadDocumentResult{}, newAppError(http.StatusForbidden, "ACL_DENIED", "当前无权读取该文件", nil)
+			return ReadDocumentResult{}, newAppError(http.StatusForbidden, "FS_PERMISSION_DENIED", "应用进程暂无读取该文件的系统权限", nil)
 		}
 		return ReadDocumentResult{}, newAppError(http.StatusInternalServerError, "READ_FAILED", "读取文件失败", nil)
 	}

@@ -454,6 +454,23 @@ func (s *AppServer) routeAPI(
 		}
 		doc, err := readDocumentFile(authRes.RealPath, rawEnc)
 		if err != nil {
+			var appErr *AppError
+			if errors.As(err, &appErr) && appErr.Code == "FS_PERMISSION_DENIED" {
+				// User ACL already passed (authRes.ACL.Readable == true), so an OS EACCES means
+				// the app process lacks POSIX/folder authorization on this path.
+				s.guard.RevokeSingleFileGrant(user.UID, authRes.RealPath)
+				parentDir := filepath.Dir(authRes.RealPath)
+				semMap := convertPathsSafely(s.cfg.TrimAPI, []string{parentDir}, lang)
+				return newAppError(
+					http.StatusForbidden,
+					"NOT_AUTHORIZED",
+					"应用暂未获得该文件所在目录的读取授权，请授权目录后再打开",
+					map[string]any{
+						"parentDir":         parentDir,
+						"semanticParentDir": semMap[parentDir],
+					},
+				)
+			}
 			return err
 		}
 		semMap := convertPathsSafely(s.cfg.TrimAPI, []string{authRes.RealPath}, lang)

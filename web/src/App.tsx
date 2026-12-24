@@ -583,8 +583,10 @@ export const App: React.FC = () => {
 
         // If a pending file was waiting for folder authorization, open it automatically now!
         if (pendingEntryRef.current) {
-          const pendingPath = pendingEntryRef.current.filePath;
-          if (isUnderAnyRoot(pendingPath)) {
+          const pending = pendingEntryRef.current;
+          const pendingPath = pending.filePath;
+          const pendingParent = pending.parentDir;
+          if (isUnderAnyRoot(pendingPath) || (pendingParent && isUnderAnyRoot(pendingParent))) {
             const opened = await openDocument(pendingPath, { entry: true, forceReload: true });
             if (opened) {
               showToast('目录已授权，已自动打开目标文档');
@@ -2095,7 +2097,7 @@ export const App: React.FC = () => {
                   : `文件「${pendingEntry.filePath.split('/').pop() || pendingEntry.filePath}」所在目录尚未授权`}
               </span>
               <span style={{ display: 'inline-flex', gap: 6 }}>
-                {pendingEntry.reason !== 'ACL_DENIED' && pendingEntry.parentDir && (
+                {pendingEntry.parentDir && (
                   <button
                     type="button"
                     className="fnos-mini-btn primary"
@@ -2107,7 +2109,7 @@ export const App: React.FC = () => {
                       )
                     }
                   >
-                    一键授权所在目录并打开
+                    {pendingEntry.reason === 'ACL_DENIED' ? '尝试重新授权目录' : '一键授权所在目录并打开'}
                   </button>
                 )}
                 <button type="button" className="fnos-mini-btn" onClick={() => setPendingEntry(null)}>
@@ -2128,10 +2130,10 @@ export const App: React.FC = () => {
                     : `所在的目录「${pendingEntry.semanticParentDir || pendingEntry.parentDir || '目标目录'}」尚未授权给应用。授权完成后将自动打开此文件。`}
                 </p>
                 <div className="fnos-welcome-actions">
-                  {pendingEntry.reason !== 'ACL_DENIED' && pendingEntry.parentDir && (
+                  {pendingEntry.parentDir && (
                     <button
                       type="button"
-                      className="fnos-btn primary"
+                      className={`fnos-btn ${pendingEntry.reason === 'ACL_DENIED' ? '' : 'primary'}`}
                       onClick={() =>
                         void handleAuthorizePendingParentDir(
                           pendingEntry.parentDir!,
@@ -2140,14 +2142,13 @@ export const App: React.FC = () => {
                         )
                       }
                     >
-                      <FolderOpen size={15} /> 一键授权所在目录并打开
+                      <FolderOpen size={15} />{' '}
+                      {pendingEntry.reason === 'ACL_DENIED' ? '尝试授权所在目录并打开' : '一键授权所在目录并打开'}
                     </button>
                   )}
-                  {pendingEntry.reason !== 'ACL_DENIED' && (
-                    <button type="button" className="fnos-btn" onClick={handleAuthorizeUserFolder}>
-                      手动选择目录授权
-                    </button>
-                  )}
+                  <button type="button" className="fnos-btn" onClick={handleAuthorizeUserFolder}>
+                    手动选择目录授权
+                  </button>
                   <button type="button" className="fnos-btn" onClick={() => setPendingEntry(null)}>
                     关闭提示
                   </button>

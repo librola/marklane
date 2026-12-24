@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -231,12 +232,13 @@ func (c *UnixSocketTrimClient) CheckUserACL(uid int64, paths []string) ([]AclPer
 			return nil, err
 		}
 		for _, item := range raw {
-			byPath[item.Path] = item
+			cleanKey := path.Clean(item.Path)
+			byPath[cleanKey] = item
 		}
 	}
 	out := make([]AclPermission, len(paths))
 	for i, p := range paths {
-		if item, ok := byPath[p]; ok {
+		if item, ok := byPath[path.Clean(p)]; ok {
 			out[i] = item
 		} else {
 			out[i] = AclPermission{Path: p}

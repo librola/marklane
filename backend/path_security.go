@@ -328,10 +328,46 @@ func (g *PathAccessGuard) AuthorizePathWithOptions(
 				return AuthorizedPathResult{}, aclErr
 			}
 			if !entryACL.Readable {
-				return AuthorizedPathResult{}, newAppError(http.StatusForbidden, "ACL_DENIED", "当前用户无权访问该文件", nil)
+				// Directory is NOT yet authorized to the app: on fnOS, trim.file.checkUserACL may return
+				// readable=false before folder authorization is granted. Prompt folder authorization first;
+				// genuine user ACL denials will still be enforced once the directory is authorized.
+				parentDir := filepath.Dir(realTarget)
+				semMap := convertPathsSafely(g.trimAPI, []string{parentDir}, opts.Language)
+				return AuthorizedPathResult{}, newAppError(
+					http.StatusForbidden,
+					"NOT_AUTHORIZED",
+					"该文件所在目录尚未授权给应用，请先授权目录后再打开",
+					map[string]any{
+						"parentDir":         parentDir,
+						"semanticParentDir": semMap[parentDir],
+					},
+				)
 			}
 			if err := requireACLOp(entryACL, opts.RequiredOp); err != nil {
 				return AuthorizedPathResult{}, err
+			}
+			// Verify the app process actually has OS read permission before granting single-file access.
+			// On fnOS, lstat/EvalSymlinks can succeed on traversable parent dirs even when the file's
+			// POSIX ACL has not been granted to the app user yet (os.Open returns EACCES).
+			if opts.RequiredOp == "read" {
+				probe, perr := os.Open(realTarget)
+				if perr != nil {
+					if os.IsPermission(perr) {
+						parentDir := filepath.Dir(realTarget)
+						semMap := convertPathsSafely(g.trimAPI, []string{parentDir}, opts.Language)
+						return AuthorizedPathResult{}, newAppError(
+							http.StatusForbidden,
+							"NOT_AUTHORIZED",
+							"应用暂未获得该文件所在目录的读取授权，请先授权目录后再打开",
+							map[string]any{
+								"parentDir":         parentDir,
+								"semanticParentDir": semMap[parentDir],
+							},
+						)
+					}
+				} else {
+					_ = probe.Close()
+				}
 			}
 			g.registerSingleFileGrant(uid, realTarget)
 			return AuthorizedPathResult{

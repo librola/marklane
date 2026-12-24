@@ -1,6 +1,6 @@
 {
   "name": "marklane-md",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "description": "飞牛 fnOS 零依赖所见即所得 Markdown 编辑器（Go 静态单二进制后端 + MarkText @muyajs/core + CodeMirror 6）",
   "private": true,
   "type": "module",

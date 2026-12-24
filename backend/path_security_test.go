@@ -122,4 +122,37 @@ func TestPathGuardSymlinkACLAndSingleEntry(t *testing.T) {
 	if _, _, err := guard.AuthorizeNewChildPath(1000, siblingDir, "new.md"); err == nil {
 		t.Fatal("sibling directory should remain unauthorized")
 	}
+
+	// Unauthorized single-file entry where checkUserACL returns readable=false must return NOT_AUTHORIZED
+	// (with parentDir) rather than misleading ACL_DENIED, because fnOS may return false before folder auth.
+	unauthNoAcl := filepath.Join(siblingDir, "needs-auth.md")
+	_ = os.WriteFile(unauthNoAcl, []byte("# hi\n"), 0o644)
+	stub.acls[unauthNoAcl] = AclPermission{Path: unauthNoAcl, Readable: false}
+	if _, err := guard.AuthorizeExistingPath(1000, unauthNoAcl, "read", true); err == nil {
+		t.Fatal("expected error for unauthorized file with readable=false")
+	} else if appErr, ok := err.(*AppError); !ok || appErr.Code != "NOT_AUTHORIZED" {
+		t.Fatalf("expected NOT_AUTHORIZED for unauthorized folder entry, got %#v", err)
+	}
+
+	// Unauthorized single-file entry with OS EACCES (0000 mode) must also return NOT_AUTHORIZED, not ACL_DENIED
+	unreadableFile := filepath.Join(siblingDir, "chmod0.md")
+	_ = os.WriteFile(unreadableFile, []byte("# locked\n"), 0o000)
+	defer os.Chmod(unreadableFile, 0o644)
+	if os.Geteuid() != 0 {
+		if _, err := guard.AuthorizeExistingPath(1000, unreadableFile, "read", true); err == nil {
+			t.Fatal("expected error for chmod 0000 unauthorized file")
+		} else if appErr, ok := err.(*AppError); !ok || appErr.Code != "NOT_AUTHORIZED" {
+			t.Fatalf("expected NOT_AUTHORIZED for EACCES unauthorized entry, got %#v", err)
+		}
+	}
+
+	// Once inside an authorized root, readable=false MUST return genuine ACL_DENIED
+	deniedInAllowed := filepath.Join(allowedDir, "denied.md")
+	_ = os.WriteFile(deniedInAllowed, []byte("# denied\n"), 0o644)
+	stub.acls[deniedInAllowed] = AclPermission{Path: deniedInAllowed, Readable: false}
+	if _, err := guard.AuthorizeExistingPath(1000, deniedInAllowed, "read", false); err == nil {
+		t.Fatal("expected ACL_DENIED for unreadable file inside authorized root")
+	} else if appErr, ok := err.(*AppError); !ok || appErr.Code != "ACL_DENIED" {
+		t.Fatalf("expected ACL_DENIED inside authorized root, got %#v", err)
+	}
 }
