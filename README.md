@@ -1,23 +1,70 @@
-# MarkLane - Markdown 编辑器（for fnOS）
+<p align="center">
+  <img src="fpk/app/ui/images/icon_256.png" alt="MarkLane Logo" width="96" height="96" />
+</p>
 
-面向 **飞牛 fnOS** 打造的**零运行时依赖**所见即所得（WYSIWYG）Markdown 编辑器应用。后端采用 **Go 静态单二进制（`CGO_ENABLED=0`）**，无需用户安装 Node.js 或 Docker，安装即用、常驻内存低、冷启动毫秒级。
+<h1 align="center">MarkLane - Markdown 编辑器（for fnOS）</h1>
 
-- **零依赖双架构运行**：
-  - 统一网关 `/app/marklane-md` + Unix Socket（`app.sock`），不依赖 `nodejs_v22` 等第三方运行时；
-  - 分别提供 `platform=x86`（`marklane-md-x86.fpk`，约 6.0 MB）与 `platform=arm`（`marklane-md-arm.fpk`，约 5.7 MB）两个安装包；
-  - `config/privilege` 严格遵循 `run-as=package` 最小权限，声明最小 `api-scope`（`trim.file.userAccess` / `trim.file.sharedAccess` / `trim.file.userAcl` / `trim.file.path` / `trim.system.getPlatformConfig`）。
-- **MarkText 同款双引擎编辑体验**：
-  - 日常所见即所得直接采用 **MarkText 官方内核 `@muyajs/core`**：光标移入公式（`$x$` / `$$...$$`）、标题（`#`）、加粗（`**...**`）、链接、表格、YAML Front Matter 或 Mermaid/Vega/PlantUML 图表时自动展开原始 Markdown 标记直接编辑，光标移出即刻实时渲染，支持 `/` 快捷插入菜单、选中文字浮动格式栏与表格行列拖拽工具条；
-  - 源码与大文件模式（> 2 MiB 自动降级保护）采用按需加载的 **CodeMirror 6**，支持左右分屏对照与同步滚动。
-- **NAS 级数据安全与无损体验**：
-  - **原子保存 + 并发冲突拦截**：保存前校验磁盘 SHA-256，相邻临时文件写入 + `fsync` + 二次校验后原子 `rename`；若文件已被 SMB 或其他终端修改，立即弹出对比弹窗阻止静默覆盖；
-  - **多编码无损保留**：基于 `golang.org/x/text` 支持 UTF-8 / UTF-8 BOM / UTF-16LE / UTF-16BE / GB18030 / GBK / Big5 / Shift-JIS / Windows-1252 探测与往返无损检查（无法表示的字符拒绝静默丢字），原样保留 LF / CRLF；
-  - **本地时光机**：按可信网关 UID 隔离存储于 `TRIM_PKGVAR/history/`，内容寻址去重、最多保留 100 份快照，支持逐行红绿 Diff 对比与一键恢复（恢复前自动备份当前稿）。
-- **专注写作与 Typora 风格导出**：
-  - 原创极简三套主题（浅色 / 护眼 / 深色，自动跟随 fnOS 系统明暗模式）、三档版心宽度、专注/打字机模式与 `F11` 沉浸模式；
-  - 大纲跳转（`Ctrl+J`）、工作区正则全文搜索（`Ctrl+Shift+F`）、命令面板（`Ctrl+Shift+P`）；
-  - **真·纯文本 `.txt` 模式**：打开 `.txt` 自动启用 CodeMirror 6 纯文本无损编辑/阅读（不经过 Markdown 解析与序列化，原样保留符号、缩进与空行，支持多编码 UTF-8/GBK/UTF-16 与原子保存）；
-  - Typora 风格导出面板（`Ctrl+Shift+E`）：支持干净 PDF 打印、含 KaTeX 数学公式的单文件 HTML、纯本地 Word (`.docx`) 与 Markdown 源文件导出。
+<p align="center">
+  无需安装 Node.js 等额外依赖，即装即用的飞牛 NAS Markdown 与纯文本写作工具。<br/>
+  支持所见即所得实时排版、只读预览防误触、数学公式与流程图、历史版本快照与多格式导出，桌面端、平板端与飞牛手机 App 均可流畅使用。
+</p>
+
+---
+
+## 界面预览
+
+### 桌面端
+
+| 所见即所得 · 多级嵌套列表与待办清单 | 深色模式 · 左右分屏对照与查找替换 |
+| :---: | :---: |
+| ![桌面端浅色所见即所得](store-screenshots/desktop-01-light-wysiwyg.png) | ![桌面端深色分屏与查找](store-screenshots/desktop-02-dark-split-find.png) |
+
+| 护眼主题 · 只读模式、大纲与公式/流程图 | 偏好设置中心 · 缩进与非 `.md` 策略 |
+| :---: | :---: |
+| ![桌面端护眼只读模式](store-screenshots/desktop-03-sepia-readonly-outline.png) | ![桌面端偏好设置](store-screenshots/desktop-04-settings-markdown.png) |
+
+<details>
+<summary>查看更多桌面端与平板端截图</summary>
+
+#### 桌面端 · 纯文本 `.txt` 纸张阅读模式
+![桌面端纯文本模式](store-screenshots/desktop-05-light-plaintext.png)
+
+#### 平板端
+| 浅色所见即所得 | 护眼只读 · 大纲与流程图 |
+| :---: | :---: |
+| ![平板浅色所见即所得](store-screenshots/tablet-01-light-wysiwyg.png) | ![平板护眼只读](store-screenshots/tablet-03-sepia-readonly-outline.png) |
+
+</details>
+
+### 手机端（飞牛 App 适配）
+
+| 浅色所见即所得 | 深色只读 · 公式与流程图 | 侧滑文件树 | 护眼 `.txt` 纯文本 |
+| :---: | :---: | :---: | :---: |
+| ![手机浅色所见即所得](store-screenshots/mobile-01-light-wysiwyg.png) | ![手机深色只读](store-screenshots/mobile-02-dark-readonly.png) | ![手机侧滑文件树](store-screenshots/mobile-03-sidebar-files.png) | ![手机纯文本纸张](store-screenshots/mobile-04-sepia-plaintext.png) |
+
+---
+
+## 核心特性
+
+- **零额外依赖，双架构即装即用**
+  - Go 静态单二进制后端（`CGO_ENABLED=0`），无需安装 Node.js 或 Docker，低内存常驻、毫秒级冷启动；
+  - 原生支持飞牛统一网关 `/app/marklane-md` 与 Unix Socket（`app.sock`），提供 `x86` 与 `arm` 双架构安装包；
+  - 遵循 `run-as=package` 最小权限模型，严格执行飞牛目录授权与用户级文件 ACL 校验。
+- **所见即所得与高效写作**
+  - 光标移入标题、加粗、公式（`$x$` / `$$...$$`）、链接、表格或 Mermaid / Vega / PlantUML 图表时即时展开编辑，移出立即渲染；
+  - 支持多级嵌套列表符号（实心圆 / 空心圆 / 方块）、`/` 快捷插入菜单、选中文字浮动格式栏、文档内查找替换（支持大小写/全词/正则）与左右分屏同步滚动。
+- **只读预览与 `.txt` 纯文本纸张模式**
+  - **纯只读模式（`Ctrl+Shift+L`）**：顶栏与状态栏一键锁定，只展示最终排版效果、不展开原始 Markdown 标记，阅读时不误触修改，同时保留复制、点击链接与查找；
+  - **`.txt` 纸张模式**：打开 `.txt` 等非 `.md` 文件时默认采用与 Markdown 一致的居中纸张样式纯粹阅读编辑，并支持单篇或全局按需开启 Markdown 渲染。
+- **完整偏好设置与图片自动归档**
+  - 偏好设置中心（`Ctrl+,`）支持自定义浅色 / 护眼 / 深色主题、字号、行高、版心、列表缩进宽与对齐方式；
+  - 粘贴或拖拽图片支持 4 种归档规则（当前目录 / `./assets` / `./<文档名>.assets` / 自定义相对目录），自动保存并插入相对路径。
+- **NAS 级数据安全与多格式导出**
+  - **自动保存默认关闭**，防止无意改写文件，需要时可在状态栏随时开启；
+  - **原子保存 + 并发冲突拦截**：保存前校验磁盘 SHA-256，防止覆盖 SMB 或其他终端的外部修改；
+  - **多编码无损读写**：兼容 UTF-8 / UTF-8 BOM / UTF-16 / GB18030 / GBK / Big5 / Shift-JIS / Windows-1252，原样保留 LF / CRLF；
+  - **本地时光机**：按用户隔离存储历史版本快照，支持逐行 Diff 对比与一键恢复；
+  - **多格式导出（`Ctrl+Shift+E`）**：支持 PDF 打印、单文件 HTML、本地 Word (`.docx`) 与 Markdown 源文件导出。
 
 ---
 
@@ -40,6 +87,7 @@ marklane-md/
 ├── web/                    # React 19 + TypeScript + Vite 多端响应式前端
 ├── fpk/                    # 标准 fnOS 应用包模板（manifest / config / wizard / cmd / app/ui / icons）
 ├── scripts/                # 图标生成、双架构交叉编译打包、fnOS 规范预检与开发启动脚本
+├── store-screenshots/      # 桌面端 / 平板端 / 手机端应用界面截图
 └── tests/                  # 前端编解码/排版单元测试与 Go 二进制 Unix Socket E2E 冒烟测试
 ```
 
@@ -92,15 +140,15 @@ chmod 600 developer.key
 ~/.local/bin/fnpack cert import -key ~/.fnos-signing/developer.key -crt ~/.fnos-signing/developer.crt
 ~/.local/bin/fnpack cert status
 
-# 4. 回到项目目录一键打出正式签名的 marklane-md-x86.fpk 与 marklane-md-arm.fpk
+# 4. 回到项目目录一键打出正式签名的 marklane-md-<ver>-x86.fpk 与 marklane-md-<ver>-arm.fpk
 npm run build:fpk
 ```
 
 ### 在 fnOS 测试设备安装与启停
 
 ```bash
-# x86 设备安装 marklane-md-x86.fpk；ARM 设备安装 marklane-md-arm.fpk
-appcenter-cli install-fpk marklane-md-x86.fpk
+# x86 设备安装 marklane-md-<ver>-x86.fpk；ARM 设备安装 marklane-md-<ver>-arm.fpk
+appcenter-cli install-fpk marklane-md-1.1.3-x86.fpk
 appcenter-cli list
 appcenter-cli start marklane-md
 appcenter-cli stop marklane-md
@@ -108,4 +156,4 @@ appcenter-cli stop marklane-md
 
 ## License
 
-MIT
+[MIT](./LICENSE)
