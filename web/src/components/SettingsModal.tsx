@@ -265,7 +265,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                <div className="fnos-settings-section-title">保存与新建默认项</div>
+                <div className="fnos-settings-section-title">阅读保护、保存与新建默认项</div>
+
+                <label className="fnos-setting-toggle">
+                  <input
+                    type="checkbox"
+                    checked={prefs.readOnlyMode}
+                    onChange={(e) => onChange({ readOnlyMode: e.target.checked })}
+                  />
+                  <div>
+                    <strong>只读模式（仅看效果，防止误触修改）</strong>
+                    <span>
+                      锁定编辑、粘贴与拖拽修改，且点击正文/公式/图表不展开原始语法；仍支持选中复制、点击链接与查找（快捷键 Ctrl+Shift+L）
+                    </span>
+                  </div>
+                </label>
 
                 <label className="fnos-setting-toggle">
                   <input
@@ -275,7 +289,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                   <div>
                     <strong>启用自动保存</strong>
-                    <span>编辑停顿后自动原子写盘并留存本地时光机快照</span>
+                    <span>默认关闭；开启后在编辑停顿后自动原子写盘并留存本地时光机快照</span>
                   </div>
                 </label>
 

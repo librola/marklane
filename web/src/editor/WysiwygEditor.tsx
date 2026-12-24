@@ -202,6 +202,9 @@ function syncReadOnlyDom(root: HTMLElement, editable: boolean, hideQuickInsertHi
   } else {
     root.classList.add('mu-readonly');
     root.classList.remove('mu-show-quick-insert-hint');
+    for (const activeEl of root.querySelectorAll('.mu-active')) {
+      activeEl.classList.remove('mu-active');
+    }
   }
   const contentNodes = root.querySelectorAll<HTMLElement>(
     '.mu-content, [contenteditable="true"], [contenteditable="false"]',
@@ -730,7 +733,11 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
       isImeComposing = false;
     };
 
-    const handleMouseUp = () => {
+    const handleMouseUp = (event: MouseEvent) => {
+      if (!editableRef.current) {
+        event.stopPropagation();
+        return;
+      }
       window.requestAnimationFrame(() => {
         syncHistoryPreEditSelection(true);
       });
@@ -933,7 +940,10 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
         if (action?.type === 'select-all') {
           event.preventDefault();
           event.stopPropagation();
-          muya.selectAll();
+          const sel = window.getSelection();
+          if (sel) {
+            sel.selectAllChildren(muya.domNode);
+          }
           return;
         }
         const allowedNav =
@@ -947,7 +957,7 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           event.key === 'End' ||
           event.key === 'Escape' ||
           event.key === 'F11' ||
-          (mod && ['c', 'a', 'f', 'p', 'e', 'j'].includes(key));
+          (mod && ['c', 'a', 'f', 'p', 'e', 'j', 'l', 's', ',', '/', '\\'].includes(key));
         if (!allowedNav) {
           event.preventDefault();
           event.stopPropagation();
@@ -1144,20 +1154,6 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
       const target = event.target as HTMLElement | null;
       if (!target) return;
 
-      if (!editableRef.current) {
-        if (
-          target === muya.domNode ||
-          target.classList.contains('mu-container') ||
-          target.closest(
-            '.mu-task-list-checkbox, .mu-image-icon-close, .mu-image-icon-success, .mu-image-icon-fail, .mu-inline-image, img',
-          )
-        ) {
-          event.preventDefault();
-          event.stopPropagation();
-          return;
-        }
-      }
-
       const linkEl = target.closest('a, span.mu-link') as (HTMLElement & { href?: string }) | null;
       if (linkEl && (event.metaKey || event.ctrlKey || !editableRef.current)) {
         const href = linkEl.getAttribute('href') || linkEl.href || '';
@@ -1165,7 +1161,30 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
           event.preventDefault();
           event.stopPropagation();
           void openSafeExternalUrl(href);
+          return;
         }
+      }
+
+      if (!editableRef.current) {
+        // Allow clicking the code-block copy button in read-only mode
+        if (target.closest('.mu-code-copy')) {
+          return;
+        }
+        // Block mutating controls completely
+        if (
+          target === muya.domNode ||
+          target.classList.contains('mu-container') ||
+          target.closest(
+            '.mu-task-list-checkbox, .mu-image-icon-close, .mu-image-icon-success, .mu-image-icon-fail, .mu-inline-image, img, input, button',
+          )
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        // For prose, headings, math, diagrams, tables: stop propagation so Muya never activates blocks
+        // or expands raw Markdown syntax, while still allowing native text selection & Ctrl/Cmd+C copy
+        event.stopPropagation();
       }
     };
 
@@ -1274,10 +1293,34 @@ export const WysiwygEditor = forwardRef<WysiwygEditorHandle, WysiwygEditorProps>
     document.body.dataset.editorReadonly = editable ? 'false' : 'true';
     const muya = muyaRef.current;
     if (!muya) return;
-    syncReadOnlyDom(muya.domNode, editable, prefsRef.current.hideQuickInsertHint);
     if (!editable) {
+      // Collapse any active block & expanded inline/math/diagram syntax immediately for pure preview
+      if (document.activeElement instanceof HTMLElement && muya.domNode.contains(document.activeElement)) {
+        document.activeElement.blur();
+      }
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0 && muya.domNode.contains(sel.anchorNode)) {
+        sel.removeAllRanges();
+      }
+      const editorAny = muya.editor as unknown as {
+        activeContentBlock?: {
+          update?: () => void;
+          blurHandler?: () => void;
+        } | null;
+      };
+      const activeBlock = editorAny?.activeContentBlock;
+      if (activeBlock) {
+        try {
+          activeBlock.update?.();
+          activeBlock.blurHandler?.();
+        } catch {
+          // ignore
+        }
+        editorAny.activeContentBlock = null;
+      }
       muya.ui?.hideAllFloatTools();
     }
+    syncReadOnlyDom(muya.domNode, editable, prefsRef.current.hideQuickInsertHint);
     return () => {
       delete document.body.dataset.editorReadonly;
     };

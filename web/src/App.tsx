@@ -9,6 +9,7 @@ import {
   FolderOpen,
   History,
   Lock,
+  LockOpen,
   Maximize2,
   Minimize2,
   Palette,
@@ -162,6 +163,7 @@ export const App: React.FC = () => {
   const themeId = prefs.theme;
   const paperWidth = prefs.paperWidth;
   const autoSave = prefs.autoSave;
+  const readOnlyMode = prefs.readOnlyMode;
 
   const selectTheme = useCallback(
     (next: ThemeId) => {
@@ -297,12 +299,26 @@ export const App: React.FC = () => {
   );
   const effectiveViewMode: ViewMode =
     activeIsPlainText || activeTab?.doc.largeFileMode ? 'source' : viewMode;
+  const effectiveEditable = Boolean(activeTab?.doc.permissions.writable) && !readOnlyMode;
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3000);
   }, []);
+
+  const toggleReadOnlyMode = useCallback(() => {
+    let enteringReadOnly = false;
+    setPrefs((prev) => {
+      enteringReadOnly = !prev.readOnlyMode;
+      const next = { ...prev, readOnlyMode: enteringReadOnly };
+      savePreferences(next);
+      return next;
+    });
+    window.setTimeout(() => {
+      showToast(enteringReadOnly ? '已开启只读模式（仅看效果，防误触修改）' : '已切换为编辑模式');
+    }, 0);
+  }, [showToast]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = themeId;
@@ -937,6 +953,12 @@ export const App: React.FC = () => {
     runWysiwygSearch(cur, prevIdx >= 0 ? prevIdx : -1);
   }, [runWysiwygSearch]);
 
+  useEffect(() => {
+    if (!effectiveEditable && findState.showReplace) {
+      setFindState((prev) => ({ ...prev, showReplace: false }));
+    }
+  }, [effectiveEditable, findState.showReplace]);
+
   const openInDocFind = useCallback(
     (showReplace: boolean) => {
       if (!activeTab) return;
@@ -950,11 +972,11 @@ export const App: React.FC = () => {
       setFindState((prev) => ({
         ...prev,
         open: true,
-        showReplace: showReplace ? Boolean(activeTab.doc.permissions.writable) : prev.open ? prev.showReplace : false,
+        showReplace: showReplace ? effectiveEditable : prev.open ? prev.showReplace : false,
       }));
       setFindFocusSeq((n) => n + 1);
     },
-    [activeTab, effectiveViewMode],
+    [activeTab, effectiveViewMode, effectiveEditable],
   );
 
   useEffect(() => {
@@ -1026,13 +1048,26 @@ export const App: React.FC = () => {
         e.preventDefault();
         setSidebarOpen(true);
         setSidebarTab('search');
+      } else if (mod && !e.altKey && e.shiftKey && key === 'l') {
+        e.preventDefault();
+        toggleReadOnlyMode();
       } else if (e.key === 'Escape' && !themeMenuOpen && immersive) {
         setImmersive(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [saveActiveTab, immersive, activeTab, activeIsPlainText, anyModalOpen, themeMenuOpen, openSettings, openInDocFind]);
+  }, [
+    saveActiveTab,
+    immersive,
+    activeTab,
+    activeIsPlainText,
+    anyModalOpen,
+    themeMenuOpen,
+    openSettings,
+    openInDocFind,
+    toggleReadOnlyMode,
+  ]);
 
   // File & folder operations
   const handleToggleDir = async (dirPath: string) => {
@@ -1418,6 +1453,10 @@ export const App: React.FC = () => {
       showToast('只读文档不支持粘贴图片');
       return null;
     }
+    if (readOnlyMode) {
+      showToast('当前处于只读模式，请先切换为编辑模式后再插入图片');
+      return null;
+    }
     try {
       const base64Data = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
@@ -1477,6 +1516,10 @@ export const App: React.FC = () => {
         return;
       }
       void openDocument(activeTab.doc.path, { encoding: nextEnc, forceReload: true });
+      return;
+    }
+    if (!effectiveEditable) {
+      showToast('当前处于只读模式，无法转换保存编码');
       return;
     }
     // Cleanly dirty non-lossy document: convert encoding on next save
@@ -1541,6 +1584,13 @@ export const App: React.FC = () => {
         },
       );
     }
+    cmds.push({
+      id: 'toggle-readonly',
+      category: '保护',
+      label: `${readOnlyMode ? '退出' : '开启'}只读模式（仅看效果，防误触修改）`,
+      shortcut: 'Ctrl+Shift+L',
+      run: () => toggleReadOnlyMode(),
+    });
     cmds.push({
       id: 'immersive',
       category: '视图',
@@ -1639,7 +1689,20 @@ export const App: React.FC = () => {
       });
     }
     return cmds;
-  }, [saveActiveTab, focusMode, typewriterMode, activeTab, activeIsPlainText, effectiveViewMode, selectTheme, openSettings, openInDocFind, showToast]);
+  }, [
+    saveActiveTab,
+    focusMode,
+    typewriterMode,
+    readOnlyMode,
+    toggleReadOnlyMode,
+    activeTab,
+    activeIsPlainText,
+    effectiveViewMode,
+    selectTheme,
+    openSettings,
+    openInDocFind,
+    showToast,
+  ]);
 
   // Split drag handler using Pointer Events + real container width
   const startSplitResize = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1699,11 +1762,29 @@ export const App: React.FC = () => {
         <div className="fnos-topbar-right">
           {activeTab && !activeTab.doc.permissions.writable && (
             <span className="fnos-badge readonly" title="当前用户仅具有只读 ACL 权限">
-              <Lock size={12} /> 只读
+              <Lock size={12} /> 系统只读
             </span>
           )}
 
           {activeTab && activeTab.doc.permissions.writable && (
+            <button
+              type="button"
+              className={`fnos-icon-text-btn ${readOnlyMode ? 'readonly-active' : ''}`}
+              onClick={toggleReadOnlyMode}
+              title={
+                readOnlyMode
+                  ? '当前为只读模式（仅看效果，防误触修改），点击切回编辑模式 (Ctrl+Shift+L)'
+                  : '开启只读模式（仅看效果，防误触修改 · Ctrl+Shift+L）'
+              }
+            >
+              {readOnlyMode ? <Lock size={14} /> : <LockOpen size={14} />}
+              <span className={readOnlyMode ? '' : 'hide-mobile'}>
+                {readOnlyMode ? '只读模式' : '只读'}
+              </span>
+            </button>
+          )}
+
+          {activeTab && activeTab.doc.permissions.writable && (!readOnlyMode || activeTab.dirty) && (
             <button
               type="button"
               className={`fnos-icon-text-btn ${activeTab.dirty ? 'accent' : ''}`}
@@ -2023,7 +2104,7 @@ export const App: React.FC = () => {
                     focusSeq={findFocusSeq}
                     matchCount={findMatches.count}
                     activeIndex={findMatches.index}
-                    editable={activeTab.doc.permissions.writable}
+                    editable={effectiveEditable}
                     onChange={(patch) => setFindState((prev) => ({ ...prev, ...patch }))}
                     onFindNext={() => {
                       const res = wysiwygRef.current?.find('next');
@@ -2065,7 +2146,7 @@ export const App: React.FC = () => {
                       markdown={activeTab.content}
                       docKey={`${activeTab.doc.path}:${activeTab.reloadRev}`}
                       docPath={activeTab.doc.path}
-                      editable={activeTab.doc.permissions.writable}
+                      editable={effectiveEditable}
                       isDark={activeTheme.dark}
                       focusMode={focusMode}
                       typewriterMode={typewriterMode}
@@ -2106,7 +2187,7 @@ export const App: React.FC = () => {
                       ref={sourceRef}
                       docKey={`${activeTab.doc.path}:${activeTab.reloadRev}`}
                       value={activeTab.content}
-                      editable={activeTab.doc.permissions.writable}
+                      editable={effectiveEditable}
                       isDark={activeTheme.dark}
                       largeFileMode={activeTab.doc.largeFileMode}
                       plainTextMode={activeIsPlainText}
@@ -2203,6 +2284,14 @@ export const App: React.FC = () => {
                 )}
                 <button
                   type="button"
+                  className={`fnos-status-toggle ${readOnlyMode ? 'active' : ''}`}
+                  onClick={toggleReadOnlyMode}
+                  title="只读模式（仅看效果，防误触修改 · Ctrl+Shift+L）"
+                >
+                  只读
+                </button>
+                <button
+                  type="button"
                   className={`fnos-status-toggle ${autoSave ? 'active' : ''}`}
                   onClick={toggleAutoSave}
                 >
@@ -2230,9 +2319,9 @@ export const App: React.FC = () => {
                     <button
                       type="button"
                       className="fnos-status-toggle"
-                      disabled={!activeTab.doc.permissions.writable}
+                      disabled={!effectiveEditable}
                       onClick={() => {
-                        if (!activeTab.doc.permissions.writable) return;
+                        if (!effectiveEditable) return;
                         const nextLe: LineEnding = activeTab.lineEnding === 'LF' ? 'CRLF' : 'LF';
                         setTabs((prev) =>
                           prev.map((t) =>
@@ -2280,7 +2369,7 @@ export const App: React.FC = () => {
         tabId={activeTab?.id ?? null}
         filePath={activeTab?.doc.path ?? null}
         currentContent={activeTab?.content ?? ''}
-        writable={Boolean(activeTab?.doc.permissions.writable)}
+        writable={effectiveEditable}
         onRestore={async ({ tabId: targetTabId, path: targetPath, content: restoredText }) => {
           const matched = tabsRef.current.find((t) => t.id === targetTabId && t.doc.path === targetPath);
           if (!matched) {

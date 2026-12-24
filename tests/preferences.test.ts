@@ -6,6 +6,14 @@ import {
 } from '../web/src/editor/preferences';
 
 describe('EditorPreferences & Indentation Preview', () => {
+  it('defaults autoSave to false and readOnlyMode to false', () => {
+    expect(DEFAULT_PREFERENCES.autoSave).toBe(false);
+    expect(DEFAULT_PREFERENCES.readOnlyMode).toBe(false);
+    const clean = sanitizePreferences({ autoSave: true, readOnlyMode: true });
+    expect(clean.autoSave).toBe(true);
+    expect(clean.readOnlyMode).toBe(true);
+  });
+
   it('sanitizes out-of-range and unknown preference fields safely', () => {
     const clean = sanitizePreferences({
       fontSize: 99,

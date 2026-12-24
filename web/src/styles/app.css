@@ -291,6 +291,17 @@ body,
   background: var(--accent);
   color: #ffffff;
 }
+.fnos-icon-text-btn.readonly-active {
+  background: rgba(245, 158, 11, 0.16);
+  color: #d97706;
+  border-color: rgba(245, 158, 11, 0.36);
+  font-weight: 600;
+}
+[data-theme='dark'] .fnos-icon-text-btn.readonly-active {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.35);
+}
 .fnos-icon-btn:hover,
 .fnos-icon-text-btn:hover:not(.accent) {
   background: var(--surface-hover);
@@ -1983,6 +1994,43 @@ body[data-editor-readonly='true'] .mu-link-tools .item.unlink,
 body[data-editor-readonly='true'] .mu-footnote-tool,
 .fnos-wysiwyg-scroll.is-readonly .mu-image-icon-close {
   display: none !important;
+}
+
+/* Pure reading/preview mode: never reveal raw syntax boxes or editable chrome, keep text selectable & links/code-copy usable */
+.fnos-wysiwyg-scroll.is-readonly .fnos-muya-host {
+  cursor: default;
+}
+.fnos-wysiwyg-scroll.is-readonly .fnos-muya-host .mu-content {
+  user-select: text;
+  caret-color: transparent;
+}
+.fnos-wysiwyg-scroll.is-readonly .mu-task-list-checkbox {
+  pointer-events: none;
+  cursor: default;
+}
+.fnos-wysiwyg-scroll.is-readonly .mu-language-input {
+  pointer-events: none;
+}
+.fnos-wysiwyg-scroll.is-readonly figure.mu-math-block > .mu-math-container,
+.fnos-wysiwyg-scroll.is-readonly figure.mu-diagram-block > .mu-diagram-container,
+.fnos-wysiwyg-scroll.is-readonly figure.mu-html-block:not(.mu-disable-html-render) > .mu-html-container {
+  display: none !important;
+}
+.fnos-wysiwyg-scroll.is-readonly figure.mu-math-block > .mu-math-preview,
+.fnos-wysiwyg-scroll.is-readonly figure.mu-diagram-block > .mu-diagram-preview,
+.fnos-wysiwyg-scroll.is-readonly figure.mu-html-block:not(.mu-disable-html-render) > .mu-html-preview {
+  display: block !important;
+  position: static !important;
+  transform: none !important;
+  box-shadow: none !important;
+  border: none !important;
+  background: transparent !important;
+  cursor: default !important;
+}
+.fnos-wysiwyg-scroll.is-readonly a.mu-inline-rule,
+.fnos-wysiwyg-scroll.is-readonly span.mu-inline-rule.mu-link,
+.fnos-wysiwyg-scroll.is-readonly .mu-code-copy {
+  cursor: pointer;
 }
 
 /* Strict z-index ceiling so Muya floats & previews never punch through app modals/topbar */

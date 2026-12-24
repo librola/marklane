@@ -23,6 +23,7 @@ export interface EditorPreferences {
   paperWidth: PaperWidth;
   fontSize: number; // 13..22 px
   lineHeight: number; // 1.4..2.2
+  readOnlyMode: boolean; // pure preview mode: prevents accidental edits & syntax expansion
   autoSave: boolean;
   autoSaveDelayMs: number; // 1000..10000 ms
   defaultLineEnding: LineEndingPref;
@@ -66,7 +67,8 @@ export const DEFAULT_PREFERENCES: EditorPreferences = {
   paperWidth: 'normal',
   fontSize: 16,
   lineHeight: 1.75,
-  autoSave: true,
+  readOnlyMode: false,
+  autoSave: false,
   autoSaveDelayMs: 2500,
   defaultLineEnding: 'LF',
   defaultFileExtension: '.md',
@@ -176,6 +178,8 @@ export function sanitizePreferences(raw: Partial<EditorPreferences> | null | und
     paperWidth,
     fontSize,
     lineHeight,
+    readOnlyMode:
+      typeof src.readOnlyMode === 'boolean' ? src.readOnlyMode : DEFAULT_PREFERENCES.readOnlyMode,
     autoSave: typeof src.autoSave === 'boolean' ? src.autoSave : DEFAULT_PREFERENCES.autoSave,
     autoSaveDelayMs,
     defaultLineEnding: src.defaultLineEnding === 'CRLF' ? 'CRLF' : 'LF',
