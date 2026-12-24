@@ -154,6 +154,17 @@ appcenter-cli start marklane-md
 appcenter-cli stop marklane-md
 ```
 
+## 致谢
+
+MarkLane 的设计与实现离不开以下优秀产品与开源项目的启发和支撑，在此一并致以诚挚感谢：
+
+- **[Typora](https://typora.io/)** — 启发了 MarkLane 的极简纸张阅读美学、多级嵌套列表视觉样式、文档导出体验以及粘贴图片自动归档等交互设计；
+- **[MarkText](https://github.com/marktext/marktext) & [Muya (`@muyajs/core`)](https://github.com/marktext/muya)** — 提供核心所见即所得（WYSIWYG）Markdown 编辑引擎与丰富的块级编辑交互参考；
+- **[CodeMirror 6](https://codemirror.net/)** — 为源码编辑、左右分屏对照、大文件降级保护与 `.txt` 纯文本纸张模式提供高效可靠的编辑内核；
+- **[Mermaid](https://mermaid.js.org/)** & **[KaTeX](https://katex.org/)** — 提供流程图、图表与 LaTeX 数学公式的高质量渲染能力；
+- **[docx](https://github.com/dolanmiu/docx)**、**[DOMPurify](https://github.com/cure53/DOMPurify)**、**[Lucide](https://lucide.dev/)**、**[markdown-it](https://github.com/markdown-it/markdown-it)** 与 **[golang.org/x/text](https://pkg.go.dev/golang.org/x/text)** — 分别支撑了本地 Word 导出、安全过滤、图标系统、Markdown 解析与多字符编码无损读写；
+- **[飞牛 fnOS 应用开放平台](https://developer.fnnas.com/)** — 提供统一网关、文件目录授权机制与 `@trimjs/web-app` SDK，让纯本地 NAS 写作工具能够无缝融入桌面端与手机 App。
+
 ## License
 
 [MIT](./LICENSE)
