@@ -1791,7 +1791,6 @@ export const App: React.FC = () => {
             <PanelLeft size={16} />
           </button>
           <div className="fnos-brand">
-            <BookOpen size={16} />
             <span className="fnos-brand-name">MarkLane</span>
             {devMode && <span className="fnos-badge dev">开发沙箱</span>}
           </div>

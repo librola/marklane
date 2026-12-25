@@ -1777,9 +1777,6 @@ body,
     gap: 3px;
   }
   .fnos-brand {
-    margin-right: 0;
-  }
-  .fnos-brand-name {
     display: none;
   }
   .fnos-icon-text-btn {
