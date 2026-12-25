@@ -215,6 +215,18 @@ body,
   gap: 6px;
   min-width: 0;
 }
+.fnos-topbar-left {
+  flex-shrink: 0;
+}
+.fnos-topbar-right {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.fnos-topbar-right::-webkit-scrollbar {
+  display: none;
+}
 
 .fnos-brand {
   display: inline-flex;
@@ -252,6 +264,8 @@ body,
   padding: 2px 7px;
   border-radius: 999px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .fnos-badge.dev {
   background: var(--accent-soft);
@@ -1269,6 +1283,17 @@ body,
   min-width: 0;
   white-space: nowrap;
 }
+.fnos-status-left {
+  flex-shrink: 0;
+}
+.fnos-status-right {
+  overflow-x: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.fnos-status-right::-webkit-scrollbar {
+  display: none;
+}
 .fnos-status-toggle,
 .fnos-status-select {
   border: none;
@@ -1766,6 +1791,9 @@ body,
   .fnos-status-left,
   .fnos-status-right {
     gap: 6px;
+  }
+  .fnos-status-select {
+    max-width: 72px;
   }
   .fnos-sidebar-backdrop {
     display: block;
